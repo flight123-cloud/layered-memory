@@ -448,3 +448,67 @@ def test_dream_lock_heartbeat(tmp_path):
     p.write_text("123"); os.utime(p, (0, 0))   # dead dream's lock is taken over
     with _Lock(p, stale_after=2):
         pass
+
+
+FAKE_CLAUDE = r'''
+import json, subprocess, sys
+sid, tp, root = sys.argv[1], sys.argv[2], sys.argv[3]
+hook = json.dumps({"session_id": sid, "transcript_path": tp, "cwd": root})
+# like Claude Code: hooks run through a shell, the MCP server is spawned directly
+subprocess.run(["sh", "-c", f"{sys.executable} -m lmem hook session-start"], input=hook, text=True,
+               capture_output=True, check=True, cwd=root)
+with open(tp, "a") as f:  # the conversation moves on after the last Stop hook
+    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": f"later turn in {sid}"}}) + "\n")
+msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+         "params": {"name": "memory_note", "arguments": {"claim": f"note from {sid}"}}}]
+r = subprocess.run([sys.executable, "-m", "lmem", "serve-mcp"], input="\n".join(map(json.dumps, msgs)) + "\n",
+                   text=True, capture_output=True, check=True, cwd=root)
+print(r.stdout)
+'''
+
+
+def test_mcp_finds_its_own_session_among_concurrent_ones(tmp_path):
+    env = {**os.environ, "LMEM_HOME": str(tmp_path / "home"), "LMEM_PROJECT": "shared",
+           "PYTHONPATH": str(ROOT)}
+    for k in ("LMEM_DISABLE_HOOKS", "LMEM_SESSION_ID", "CLAUDE_PROJECT_DIR"):
+        env.pop(k, None)
+    procs = []
+    for sid in ("sess-a", "sess-b"):
+        tp = tmp_path / f"{sid}.jsonl"
+        tp.write_text("\n".join(json.dumps({"type": "user", "message": {"role": "user", "content": f"q{i} {sid}"}})
+                                for i in range(3)) + "\n")
+        procs.append(subprocess.Popen([sys.executable, "-c", FAKE_CLAUDE, sid, str(tp), str(ROOT)], env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+    for p in procs:
+        out, err = p.communicate(timeout=60)
+        assert p.returncode == 0, err
+    store = Store("shared", home=tmp_path / "home")
+    notes = {n.claim: n for n in store.load_notes()}
+    for sid in ("sess-a", "sess-b"):
+        n = notes[f"note from {sid}"]
+        assert n.session_id == sid
+        assert n.evidence == f"{sid}#3"  # the turn written after the last hook, not #2
+        assert store.read_session(sid)[3]["content"] == f"later turn in {sid}"
+
+
+def test_correction_reuses_note_that_already_states_it(store):
+    old = store.add_note("Install with npm install", status="verified")
+    o = store.get_note(old.id); o.last_verified = "2000-01-01T00:00:00"; store.save_note(o)  # due
+    good = store.add_note("The repo uses pnpm (user switched it)", status="verified")
+    g = store.get_note(good.id); g.last_verified = "2099-01-01T00:00:00"; store.save_note(g)  # not due
+    seen_others = []
+
+    def decide(nid, claim):
+        return {"verdict": "stale", "reason": "switched", "covered_by": good.id,
+                "corrected_claim": "Use pnpm install"}
+
+    def fn(system, user):
+        if '{"verdicts"' in user:
+            seen_others.append(user.split("OTHER ACTIVE NOTES")[1])
+        return _verdict_llm(decide).fn(system, user)
+    rep = Dreamer(store, FunctionLLM(fn)).run()
+    assert good.id in seen_others[0]
+    assert len(store.load_notes()) == 2  # no third, duplicate note
+    assert store.get_note(old.id).status == "stale" and good.id in store.get_note(old.id).verify_note
+    assert rep.corrected[0]["new"] == good.claim

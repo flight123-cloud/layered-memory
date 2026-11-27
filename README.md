@@ -108,6 +108,7 @@ pnpm dsh web --patch /abs/path/adapters/dsh/cordis.lmem.yml
 
 ```bash
 python -m pytest -q tests          # 核心测试，以及基于 Hermes 真实 ABC 的适配器测试（需设置 HERMES_SRC）
+LMEM_REAL_LLM=1 python -m pytest -q tests/test_real_llm.py -s   # 用真实模型跑一次做梦（约 1 分钟，消耗 token）
 <deerflow venv>/bin/python -m pytest tests/test_adapters.py -k deerflow
 ```
 
@@ -115,7 +116,7 @@ python -m pytest -q tests          # 核心测试，以及基于 Hermes 真实 A
 
 ## 已知限制
 
-- 做梦的提示词只用模拟模型测试过，接上真实模型后，建议先跑几次 `lmem dream --dry-run` 看看报告。
-- 同一项目在 Claude Code 中并发开多个会话时，MCP 笔记关联到的会话 ID 只是尽力而为；笔记引用的轮次是写笔记时已归档的最后一轮，可能比实际早一些（核对时会再按内容检索补充证据）。
+- 做梦的提示词已用真实模型（Claude）跑过一个场景：错误笔记被纠正、用户纠正生效、工具输出里的注入指令被忽略、不产生重复笔记。只是单一场景，换用其他模型（如 DeepSeek）时，建议先跑 `LMEM_REAL_LLM=1 python -m pytest -q tests/test_real_llm.py -s`，再跑几次 `lmem dream --dry-run` 看看报告。
+- Claude Code 中同一项目并发开多个会话时，MCP 服务通过进程树找到自己所属的会话（hook 登记祖先进程，MCP 服务从最近的祖先往上找），写笔记前先同步一次对话记录，所以笔记关联的会话和轮次都是准确的。其他宿主通过 MCP 接入时，需要在工具参数 `_session_id` 或环境变量 `LMEM_SESSION_ID` 里传会话 ID，否则退回"最近一次启动的会话"。
 - DSH 仍是开发者预览版，事件字段以后可能变化，到时调整 `lmem-memory.ts` 里的 `toEvent()` / `sessionIdOf()`。`agent/disposed` 时优先用 `agent.session` 的会话 ID，这一点按文档推断，未在真实 DSH 上验证。
-- 检索使用 SQLite FTS5 trigram（中文要求至少 3 个字，更短时退回 LIKE 匹配），没有使用向量检索。
+- 检索使用 SQLite FTS5 trigram（中文要求至少 3 个字，更短时退回 LIKE 匹配），没有使用向量检索。向量检索要引入嵌入模型依赖，和"只依赖标准库"的原则冲突，暂未加入。

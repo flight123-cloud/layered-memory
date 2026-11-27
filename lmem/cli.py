@@ -58,6 +58,9 @@ def run_hook(event: str, args) -> int:
         from .normalize import from_claude_code_jsonl
         store = _store(args, cwd=data.get("cwd"))
         sid = str(data.get("session_id", ""))
+        if sid:
+            from .sessions import register
+            register(store, sid, str(data.get("transcript_path") or ""))  # lets the MCP server find us
         if event == "session-start":
             if sid:
                 (store.root / "current_session").write_text(sid)
