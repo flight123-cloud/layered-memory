@@ -1,6 +1,7 @@
 """Core tests. Run: python -m pytest -q tests"""
 
 import json
+import sqlite3
 import os
 import re
 import subprocess
@@ -531,3 +532,52 @@ def test_session_registry_survives_interleaved_hooks(store, monkeypatch):
     sessions.register(store, "sess-b")
     monkeypatch.setattr(sessions, "ancestors", lambda pid=None, depth=12: [9001, 500, 400])  # MCP server of A
     assert sessions.lookup(store)["session_id"] == "sess-a"
+
+
+def test_store_waits_for_a_locked_index_instead_of_failing(tmp_path):
+    """Two sessions starting together on a fresh store: one holds the index while the other
+    initializes. Must wait, not fail with "database is locked" (seen on CI)."""
+    root = tmp_path / "p"
+    root.mkdir()
+    holder = subprocess.Popen([sys.executable, "-c", (
+        "import sqlite3, sys, time\n"
+        f"c = sqlite3.connect({str(root / 'index.db')!r}, isolation_level=None)\n"
+        "c.execute('BEGIN EXCLUSIVE'); c.execute('CREATE TABLE x(y)')\n"
+        "print('locked', flush=True); time.sleep(1.0); c.execute('COMMIT')\n")],
+        stdout=subprocess.PIPE, text=True)
+    assert holder.stdout.readline().strip() == "locked"
+    s = Store("p", root=root)  # lazy: no DB access yet
+    s.replace_session("a", [{"role": "user", "content": "trigram search works"}])
+    assert holder.wait(timeout=30) == 0
+    assert s.search("trigram")
+    with sqlite3.connect(root / "index.db") as c:  # the lock must not have downgraded the index
+        sql = c.execute("SELECT sql FROM sqlite_master WHERE name='events_fts'").fetchone()[0]
+    assert "trigram" in sql
+
+
+def test_index_init_retries_when_sqlite_reports_locked(tmp_path, monkeypatch):
+    """SQLite can return "database is locked" without waiting during concurrent schema setup.
+    Init must retry, and must not mistake that error for "no trigram tokenizer" and build a
+    worse index."""
+    failures = {"n": 2}
+    real_connect = Store._connect
+
+    class Flaky:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, sql, *a):
+            if sql.startswith("CREATE VIRTUAL TABLE") and failures["n"]:
+                failures["n"] -= 1
+                raise sqlite3.OperationalError("database is locked")
+            return self.conn.execute(sql, *a)
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+    monkeypatch.setattr(Store, "_connect", lambda self: Flaky(real_connect(self)))
+    s = Store("p", home=tmp_path)
+    s.replace_session("a", [{"role": "user", "content": "retry works fine"}])
+    assert failures["n"] == 0 and s.search("retry")
+    with sqlite3.connect(s.root / "index.db") as c:
+        assert all("trigram" in r[0] for r in c.execute("SELECT sql FROM sqlite_master WHERE name LIKE '%_fts'"))

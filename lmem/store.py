@@ -116,7 +116,7 @@ class Store:
             (self.root / d).mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._db_path = self.root / "index.db"
-        self._init_db()
+        self._db_ready = False  # created on first use: hooks that only register or inject never touch SQLite
 
     # paths
     @property
@@ -131,24 +131,60 @@ class Store:
     # ------------------------------------------------------------ db -------
     @contextmanager
     def _db(self):
+        """One write transaction. BEGIN IMMEDIATE takes the write lock up front, so concurrent
+        processes wait on the busy timeout instead of failing with "database is locked" when a
+        read would have to be upgraded to a write mid-transaction."""
         with self._lock:
-            conn = sqlite3.connect(self._db_path, timeout=30)
+            if not self._db_ready:
+                self._init_db()
+                self._db_ready = True
+            conn = self._connect()
             try:
-                yield conn
-                conn.commit()
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    yield conn
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                conn.execute("COMMIT")
             finally:
                 conn.close()
 
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._db_path, timeout=30)
+        conn.isolation_level = None  # we manage transactions explicitly
+        return conn
+
     def _init_db(self) -> None:
-        with self._db() as c:
-            c.execute("PRAGMA journal_mode=WAL")
-            for table, cols in (("events_fts", "content, session_id UNINDEXED, turn UNINDEXED, role UNINDEXED"),
-                                ("docs_fts", "content, layer UNINDEXED, ref UNINDEXED")):
+        """Create the index. Several processes may do this at once on a fresh store (two sessions
+        starting together); SQLite can then report "locked" without waiting (journal-mode switch,
+        schema changes), so retry with backoff."""
+        delay, deadline = 0.05, time.monotonic() + 30
+        while True:
+            try:
+                conn = self._connect()
                 try:
-                    c.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS {table} USING fts5({cols}, tokenize='trigram')")
-                except sqlite3.OperationalError:  # old SQLite without trigram
-                    c.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS {table} USING fts5({cols})")
-            c.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+                    if str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() != "wal":
+                        conn.execute("PRAGMA journal_mode=WAL")
+                    for table, cols in (("events_fts", "content, session_id UNINDEXED, turn UNINDEXED, role UNINDEXED"),
+                                        ("docs_fts", "content, layer UNINDEXED, ref UNINDEXED")):
+                        try:
+                            conn.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS {table} "
+                                         f"USING fts5({cols}, tokenize='trigram')")
+                        except sqlite3.OperationalError as exc:
+                            if "tokenizer" not in str(exc).lower():
+                                raise  # e.g. locked: must not silently fall back to a worse index
+                            conn.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS {table} USING fts5({cols})")
+                    conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+                finally:
+                    conn.close()
+                return
+            except sqlite3.OperationalError as exc:
+                busy = "locked" in str(exc).lower() or "busy" in str(exc).lower()
+                if not busy or time.monotonic() > deadline:
+                    raise
+                time.sleep(delay)
+                delay = min(delay * 2, 1.0)
 
     # ------------------------------------------------------ transcripts ----
     def replace_session(self, session_id: str, events: list[dict]) -> int:
