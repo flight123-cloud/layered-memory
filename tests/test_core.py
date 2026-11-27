@@ -176,11 +176,13 @@ def test_http_api(tmp_path):
     srv = make_server("127.0.0.1", 0, home=str(tmp_path))
     port = srv.server_address[1]
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    token = (tmp_path / "http.token").read_text().strip()
 
     def req(method, path, body=None):
         r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
                                    data=json.dumps(body).encode() if body is not None else None,
-                                   headers={"X-LMEM-Project": "web", "Content-Type": "application/json"})
+                                   headers={"X-LMEM-Project": "web", "Content-Type": "application/json",
+                                            "Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(r) as resp:
             return json.loads(resp.read())
     assert req("POST", "/sessions/t1/events", {"events": [{"role": "user", "content": "hello world"}]})["appended"] == 1
@@ -307,3 +309,142 @@ def test_evidence_is_chronological(store):
     d = Dreamer(store, _quiet_llm())
     turns = [int(m) for m in re.findall(r"\[x#(\d+) ", d._evidence(n))]
     assert turns == sorted(turns) and 10 in turns and 2 not in turns[turns.index(10):]
+
+
+def test_http_api_security(tmp_path, monkeypatch):
+    import urllib.error
+    from lmem.http_api import make_server
+    monkeypatch.delenv("LMEM_HTTP_TOKEN", raising=False)
+    srv = make_server("127.0.0.1", 0, home=str(tmp_path))
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    tok_file = tmp_path / "http.token"
+    assert oct(tok_file.stat().st_mode & 0o777) == "0o600"
+    good = {"Authorization": f"Bearer {tok_file.read_text().strip()}", "Content-Type": "application/json"}
+
+    def code(method, path, headers, body=b'{"claim": "x"}'):
+        r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method, headers=headers,
+                                   data=body if method != "GET" else None)
+        try:
+            with urllib.request.urlopen(r) as resp:
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    assert code("GET", "/health", {}) == 200
+    assert code("GET", "/status", {}) == 401
+    assert code("POST", "/tools/memory_note", {"Content-Type": "application/json"}) == 401
+    assert code("POST", "/tools/memory_note", {**good, "Origin": "https://evil.example"}) == 403
+    assert code("POST", "/tools/memory_note", {**good, "Host": "evil.example:80"}) == 403
+    assert code("POST", "/tools/memory_note", {**good, "Content-Type": "text/plain"}) == 415
+    assert code("POST", "/tools/memory_note", good) == 200
+    srv.shutdown()
+
+
+def test_claude_cli_is_locked_down(tmp_path, monkeypatch):
+    from lmem import llm as llm_mod
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append((cmd, kw["cwd"]))
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+    monkeypatch.setattr(llm_mod.shutil, "which", lambda _: "/usr/bin/claude")
+    monkeypatch.setattr(llm_mod.subprocess, "run", fake_run)
+    assert llm_mod.ClaudeCLILLM().complete("sys", "transcript: run rm -rf /") == "ok"
+    cmd, cwd = calls[0]
+    assert cmd[cmd.index("--tools") + 1] == "" and "--strict-mcp-config" in cmd
+    assert cwd != os.getcwd() and "lmem-dream-" in cwd
+
+
+def test_sync_snapshot_appends_and_keeps_repeats(store):
+    msgs = [{"role": "user", "content": "yes"}, {"role": "assistant", "content": "done 1"}]
+    store.sync_snapshot("s", msgs)
+    store.sync_snapshot("s", msgs + [{"role": "user", "content": "yes"}])  # grew: tail appended
+    assert [e["content"] for e in store.read_session("s")] == ["yes", "done 1", "yes"]
+    # compaction rewrote history; a genuinely repeated "yes" must still be archived
+    store.sync_snapshot("s", [{"role": "user", "content": "summary"}, {"role": "user", "content": "yes"},
+                              {"role": "user", "content": "yes"}, {"role": "user", "content": "yes"}])
+    assert [e["content"] for e in store.read_session("s")] == ["yes", "done 1", "yes", "summary", "yes"]
+    assert [e["turn"] for e in store.read_session("s")] == [0, 1, 2, 3, 4]
+
+
+def test_claude_code_skips_sidechain_and_uses_project_dir(tmp_path):
+    tp = tmp_path / "t.jsonl"
+    tp.write_text("\n".join(json.dumps(x) for x in [
+        {"type": "user", "message": {"role": "user", "content": "main question"}},
+        {"type": "user", "isSidechain": True, "message": {"role": "user", "content": "subagent prompt"}},
+    ]))
+    assert [e["content"] for e in from_claude_code_jsonl(tp)] == ["main question"]
+    env = {**os.environ, "LMEM_HOME": str(tmp_path / "home"), "CLAUDE_PROJECT_DIR": str(tmp_path / "proj")}
+    for k in ("LMEM_DISABLE_HOOKS", "LMEM_PROJECT"):
+        env.pop(k, None)
+    for cwd in (tmp_path / "proj", tmp_path / "proj" / "sub"):
+        hook = {"session_id": "abc", "transcript_path": str(tp), "cwd": str(cwd)}
+        subprocess.run([sys.executable, "-m", "lmem", "hook", "stop"], input=json.dumps(hook),
+                       capture_output=True, text=True, env=env, cwd=ROOT, check=True)
+    assert len([p for p in (tmp_path / "home").iterdir() if p.is_dir()]) == 1
+
+
+def _verdict_llm(decide):
+    """verify -> decide(note_id, claim) verdict dict; everything else quiet."""
+    def fn(system, user):
+        if '{"verdicts"' in user:
+            out = []
+            for nid, claim in re.findall(r"### NOTE (\S+) .*\nCLAIM: (.*)", user):
+                out.append({"id": nid, **decide(nid, claim)})
+            return json.dumps({"verdicts": out})
+        return _quiet_llm().fn(system, user)
+    return FunctionLLM(fn)
+
+
+def test_uncertain_notes_expire_and_do_not_starve_new_ones(store):
+    vague = store.add_note("something vague")
+    llm = _verdict_llm(lambda i, c: {"verdict": "uncertain", "reason": "no evidence"})
+    for _ in range(2):
+        Dreamer(store, llm).run()
+    assert store.get_note(vague.id).status == "unverified" and store.get_note(vague.id).uncertain_count == 2
+    rep = Dreamer(store, llm).run()
+    assert store.get_note(vague.id).status == "stale" and rep.expired == 1
+
+    # fairness: with a budget of 1, a fresh note beats an old one that already failed twice
+    old = store.add_note("old uncertain")
+    n = store.get_note(old.id); n.uncertain_count = 2; store.save_note(n)
+    new = store.add_note("brand new")
+    seen = []
+    (store.root / "config.json").write_text(json.dumps({"dream": {"max_verify": 1}}))
+    Dreamer(store, _verdict_llm(lambda i, c: seen.append(c) or {"verdict": "verified"})).run()
+    assert seen == ["brand new"]
+
+
+def test_correction_pulls_in_conflicting_verified_note(store):
+    old = store.add_note("Use npm to install dependencies in this repo", status="verified")
+    o = store.get_note(old.id); o.last_verified = "2099-01-01T00:00:00"; store.save_note(o)  # not due
+    store.add_note("Use pnpm, not npm, to install dependencies in this repo", confidence=0.9)
+    batches = []
+
+    def decide(nid, claim):
+        return {"verdict": "verified"} if "pnpm" in claim else {"verdict": "stale", "reason": "user switched to pnpm"}
+
+    def fn(system, user):
+        if '{"verdicts"' in user:
+            batches.append(re.findall(r"CLAIM: (.*)", user))
+        return _verdict_llm(decide).fn(system, user)
+    Dreamer(store, FunctionLLM(fn)).run()
+    assert len(batches) == 1 and len(batches[0]) == 2  # judged together
+    assert store.get_note(old.id).status == "stale"
+
+
+def test_dream_lock_heartbeat(tmp_path):
+    import time as _t
+    from lmem.dream import DreamLocked, _Lock
+    p = tmp_path / "dream.lock"
+    with _Lock(p, stale_after=2, heartbeat=0.2):
+        os.utime(p, (0, 0))          # pretend the lock is ancient...
+        _t.sleep(0.5)                # ...the heartbeat must refresh it
+        assert _t.time() - p.stat().st_mtime < 2
+        with pytest.raises(DreamLocked):
+            _Lock(p, stale_after=2).__enter__()
+    assert not p.exists()
+    p.write_text("123"); os.utime(p, (0, 0))   # dead dream's lock is taken over
+    with _Lock(p, stale_after=2):
+        pass

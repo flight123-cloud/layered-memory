@@ -47,7 +47,8 @@ def from_claude_code_jsonl(path: str | Path) -> list[dict]:
             rec = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if rec.get("type") not in ("user", "assistant") or rec.get("isMeta"):
+        # Sidechain records are subagent turns: not part of this session's conversation.
+        if rec.get("type") not in ("user", "assistant") or rec.get("isMeta") or rec.get("isSidechain"):
             continue
         msg = rec.get("message") or {}
         ts = (rec.get("timestamp") or "")[:19]

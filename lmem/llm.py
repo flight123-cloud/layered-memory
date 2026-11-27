@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 from typing import Any, Callable
@@ -51,7 +52,16 @@ class AnthropicLLM(LLM):
 
 
 class ClaudeCLILLM(LLM):
-    """Runs headless `claude -p`; uses whatever auth Claude Code already has."""
+    """Runs headless `claude -p`; uses whatever auth Claude Code already has.
+
+    Dream prompts contain raw transcripts (tool output, fetched pages), so the model must not be
+    able to act on them: no built-in tools, no MCP servers, no skills or slash commands, no saved
+    session, and an empty temporary working directory so no project files or CLAUDE.md are loaded."""
+
+    LOCKDOWN = ["--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]
+    # For older CLIs without the flags above: deny the tools that can act on the machine or network.
+    LEGACY_LOCKDOWN = ["--strict-mcp-config", "--disallowedTools",
+                       "Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Task"]
 
     def __init__(self, model: str = "", timeout: int = 600):
         self.model, self.timeout = model, timeout
@@ -60,14 +70,20 @@ class ClaudeCLILLM(LLM):
         exe = shutil.which("claude")
         if not exe:
             raise LLMError("claude CLI not found on PATH")
-        cmd = [exe, "-p", "--output-format", "text", "--append-system-prompt", system]
+        base = [exe, "-p", "--output-format", "text", "--append-system-prompt", system]
         if self.model:
-            cmd += ["--model", self.model]
+            base += ["--model", self.model]
         env = {**os.environ, "LMEM_DISABLE_HOOKS": "1"}  # don't let the dream session archive itself
-        r = subprocess.run(cmd, input=user, capture_output=True, text=True, timeout=self.timeout, env=env)
+        with tempfile.TemporaryDirectory(prefix="lmem-dream-") as cwd:
+            r = self._run(base + self.LOCKDOWN, user, env, cwd)
+            if r.returncode != 0 and "unknown option" in (r.stderr or "").lower():
+                r = self._run(base + self.LEGACY_LOCKDOWN, user, env, cwd)
         if r.returncode != 0:
             raise LLMError(f"claude -p failed: {r.stderr[:500]}")
         return r.stdout
+
+    def _run(self, cmd: list[str], user: str, env: dict, cwd: str) -> subprocess.CompletedProcess:
+        return subprocess.run(cmd, input=user, capture_output=True, text=True, timeout=self.timeout, env=env, cwd=cwd)
 
 
 class FunctionLLM(LLM):

@@ -16,6 +16,9 @@ from .store import Store, project_id_for
 def _store(args, cwd: str | None = None) -> Store:
     if getattr(args, "root", None):
         return Store(args.project or Path(args.root).name, root=args.root)
+    # Inside Claude Code, CLAUDE_PROJECT_DIR is the project root for hooks and the MCP server alike,
+    # so the project id stays stable even after the session cd's into a subdirectory.
+    cwd = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
     return Store(args.project or project_id_for(cwd), home=getattr(args, "home", None))
 
 
@@ -119,6 +122,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("serve-http", help="run the local HTTP API")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=7377)
+    p.add_argument("--no-token", action="store_true",
+                   help="do not require a bearer token (any local process or web page can then use the API)")
 
     p = sub.add_parser("hook", help="Claude Code hook entry (reads JSON on stdin)")
     p.add_argument("event", choices=["session-start", "stop", "pre-compact", "session-end"])
@@ -128,9 +133,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "hook":
         return run_hook(args.event, args)
     if args.cmd == "serve-http":
-        from .http_api import make_server
-        srv = make_server(args.host, args.port, home=args.home, default_project=args.project or project_id_for())
-        print(f"lmem HTTP API on http://{args.host}:{args.port}", file=sys.stderr)
+        from .http_api import make_server, token_path
+        srv = make_server(args.host, args.port, home=args.home, default_project=args.project or project_id_for(),
+                          require_token=not args.no_token)
+        auth = ("NO AUTH (--no-token)" if args.no_token else
+                "token from $LMEM_HTTP_TOKEN" if os.environ.get("LMEM_HTTP_TOKEN") else
+                f"token in {token_path(args.home)}")
+        print(f"lmem HTTP API on http://{args.host}:{args.port} ({auth})", file=sys.stderr)
         srv.serve_forever()
         return 0
 

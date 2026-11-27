@@ -21,7 +21,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-session'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { basename } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, join } from 'node:path'
 
 export const name = 'lmem-memory'
 export const inject = ['tools', 'systemPrompt']
@@ -31,7 +33,7 @@ export interface Config {
   url?: string
   /** Memory project id; default $LMEM_PROJECT or the cwd folder name. */
   project?: string
-  /** Bearer token if `LMEM_HTTP_TOKEN` is set for the server. */
+  /** Bearer token. Default: $LMEM_HTTP_TOKEN, else the token the server writes to $LMEM_HOME/http.token. */
   token?: string
   /** Spawn `lmem serve-http` if the API is not reachable. */
   autoStart?: boolean
@@ -81,10 +83,19 @@ export async function apply(ctx: Context, config: Config = {}) {
   const base = (config.url ?? process.env.LMEM_URL ?? 'http://127.0.0.1:7377').replace(/\/$/, '')
   const project = config.project ?? process.env.LMEM_PROJECT ?? basename(process.cwd())
   const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-LMEM-Project': project }
-  if (config.token ?? process.env.LMEM_HTTP_TOKEN) headers.Authorization = `Bearer ${config.token ?? process.env.LMEM_HTTP_TOKEN}`
+  // The server requires a token by default and, without $LMEM_HTTP_TOKEN, generates one into
+  // $LMEM_HOME/http.token. Read it lazily: an autoStarted server creates it only once it is up.
+  const tokenFile = join((process.env.LMEM_HOME ?? '~/.lmem').replace(/^~(?=$|\/)/, homedir()), 'http.token')
+  const token = (): string => {
+    const t = config.token ?? process.env.LMEM_HTTP_TOKEN
+    if (t) return t
+    try { return readFileSync(tokenFile, 'utf8').trim() } catch { return '' }
+  }
 
   const api = async (method: string, path: string, body?: unknown): Promise<any> => {
-    const res = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? null : JSON.stringify(body) })
+    const t = token()
+    const h = t ? { ...headers, Authorization: `Bearer ${t}` } : headers
+    const res = await fetch(`${base}${path}`, { method, headers: h, body: body === undefined ? null : JSON.stringify(body) })
     if (!res.ok) throw new Error(`lmem ${method} ${path}: HTTP ${res.status}`)
     return res.json()
   }
@@ -173,8 +184,10 @@ export async function apply(ctx: Context, config: Config = {}) {
   })
 
   ctx.on('agent/disposed' as any, async ({ agent }: any) => {
-    const sid = String(agent?.id ?? '')
-    if (!sid) return
+    // Transcripts are buffered under the *session* id (see session/event), so end that one;
+    // the agent id is only a fallback for hosts that expose no session on the agent.
+    const sid = agent?.session ? sessionIdOf(agent.session) : String(agent?.id ?? '')
+    if (!sid || sid === 'unknown') return
     await flush(sid)
     // Sub-agents share the parent's memory but don't count as sessions of their own.
     if (agent?.session?.header?.origin === 'subagent') return

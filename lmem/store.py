@@ -21,6 +21,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -71,6 +72,7 @@ class Note:
     tags: list[str] = field(default_factory=list)
     wiki_page: str = ""           # set once integrated into the wiki
     supersedes: str = ""
+    uncertain_count: int = 0      # consecutive "uncertain" verdicts; the note expires after a few
 
     def to_markdown(self) -> str:
         meta = asdict(self)
@@ -173,13 +175,25 @@ class Store:
         existing = self.read_session(session_id)
         key = lambda e: (e.get("role"), str(e.get("content") or "")[:2000])  # noqa: E731
         if len(events) >= len(existing) and all(key(a) == key(b) for a, b in zip(existing, events)):
-            return self.replace_session(session_id, events)
-        seen = {key(e) for e in existing}
-        return self.append_events(session_id, [e for e in events if key(e) not in seen])
+            # Common case (hooks fire every turn): the snapshot only grew. Append the tail instead of
+            # rewriting and reindexing the whole session, which made long sessions quadratic.
+            return self.append_events(session_id, events[len(existing):])
+        # History was rewritten: append what is new, counting duplicates so that a message repeated
+        # on purpose ("yes", "continue") is not dropped just because it appeared before.
+        remaining = Counter(key(e) for e in existing)
+        new = []
+        for e in events:
+            if remaining[key(e)] > 0:
+                remaining[key(e)] -= 1
+            else:
+                new.append(e)
+        return self.append_events(session_id, new)
 
     def append_events(self, session_id: str, events: list[dict]) -> int:
         """Append incremental events (for frameworks that stream events)."""
         sid = slug(session_id) or "session"
+        if not events:
+            return 0
         start = len(self.read_session(sid))
         events = [self._clean_event(sid, start + i, e) for i, e in enumerate(events)]
         with (self.transcripts_dir / f"{sid}.jsonl").open("a", encoding="utf-8") as f:

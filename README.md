@@ -21,7 +21,9 @@ dreams/        每次做梦的报告；整个目录用 git 管理，改错了可
 | 注入层必须小 | 默认上限 200 行或 8000 字符，由代码截断，不靠模型自觉；只有做梦能写 MEMORY.md，模型没有写它的工具 |
 | 讲目的，不定死规则 | 默认使用"目的模式"提示，同时提供 `strict` 模式给较弱的模型 |
 | wiki 会膨胀 | 计算 wiki 与原始记录的体积比和页面数，超过阈值就在下次做梦时强制压缩 |
-| 做梦很耗算力 | 按易变性安排复查周期（high 1 天、medium 7 天、low 30 天），并限制每轮的处理量 |
+| 做梦很耗算力 | 按易变性安排复查周期（high 1 天、medium 7 天、low 30 天），并限制每轮的处理量；连续多次判为"证据不足"的笔记会过期（默认 3 次，`dream.max_uncertain`），不会一直占用验证额度 |
+| 记忆可能互相矛盾 | 新笔记和已验证笔记内容相近时（比如用户纠正了旧说法），把旧笔记拉进同一批一起核对，由更晚的证据决定谁留下 |
+| 对话记录里可能有注入内容 | 工具输出、网页内容一律视为数据；补漏产生的笔记必须经过核对；用 `claude` CLI 做梦时禁用所有工具、MCP 和技能，并在空的临时目录里运行 |
 
 ## 安装
 
@@ -38,6 +40,8 @@ export LMEM_LLM=openai LMEM_LLM_BASE_URL=https://api.deepseek.com LMEM_LLM_MODEL
 ```
 
 常用命令：`lmem inject`、`lmem search <词>`、`lmem wiki [页面]`、`lmem dream [--dry-run]`、`lmem serve-mcp`、`lmem serve-http`。
+
+HTTP API 默认需要鉴权：除 `/health` 外都要带 `Authorization: Bearer <token>`。token 取 `$LMEM_HTTP_TOKEN`，未设置时自动生成到 `$LMEM_HOME/http.token`（权限 600），DSH 插件会自动读取。带浏览器 `Origin` 头或 `Host` 不是本机地址的请求会被拒绝，POST/PUT 必须是 `application/json`。确实不需要鉴权时用 `lmem serve-http --no-token`。
 
 ## 接入四个框架
 
@@ -112,6 +116,6 @@ python -m pytest -q tests          # 核心测试，以及基于 Hermes 真实 A
 ## 已知限制
 
 - 做梦的提示词只用模拟模型测试过，接上真实模型后，建议先跑几次 `lmem dream --dry-run` 看看报告。
-- 同一项目在 Claude Code 中并发开多个会话时，MCP 笔记关联到的会话 ID 只是尽力而为。
-- DSH 仍是开发者预览版，事件字段以后可能变化，到时调整 `lmem-memory.ts` 里的 `toEvent()` / `sessionIdOf()`。
+- 同一项目在 Claude Code 中并发开多个会话时，MCP 笔记关联到的会话 ID 只是尽力而为；笔记引用的轮次是写笔记时已归档的最后一轮，可能比实际早一些（核对时会再按内容检索补充证据）。
+- DSH 仍是开发者预览版，事件字段以后可能变化，到时调整 `lmem-memory.ts` 里的 `toEvent()` / `sessionIdOf()`。`agent/disposed` 时优先用 `agent.session` 的会话 ID，这一点按文档推断，未在真实 DSH 上验证。
 - 检索使用 SQLite FTS5 trigram（中文要求至少 3 个字，更短时退回 LIKE 匹配），没有使用向量检索。
