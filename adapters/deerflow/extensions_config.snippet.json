@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "lmem": {
+      "enabled": true,
+      "type": "stdio",
+      "command": "lmem",
+      "args": ["--project", "deerflow", "serve-mcp"],
+      "env": { "LMEM_HOME": "$HOME/.lmem" },
+      "tool_name_prefix": false,
+      "description": "lmem memory tools: memory_note / memory_search / wiki_read"
+    }
+  }
+}

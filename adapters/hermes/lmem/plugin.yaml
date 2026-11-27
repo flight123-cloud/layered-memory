@@ -1,0 +1,9 @@
+name: lmem
+version: 0.1.0
+description: "lmem — layered memory (transcripts -> notes -> wiki -> injected MEMORY.md) with offline dreaming that verifies and corrects notes."
+external_dependencies:
+  - name: lmem
+    install: "pip install lmem  # or: pip install -e /path/to/layered-memory"
+    check: "lmem --help"
+config_keys:
+  - memory.lmem

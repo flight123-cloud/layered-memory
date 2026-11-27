@@ -1,0 +1,13 @@
+# Merge into DeerFlow's config.yaml (repo root)
+memory:
+  enabled: true
+  mode: tool                    # memory_search / memory_add tools map onto lmem
+  injection_enabled: true
+  manager_class: lmem_deerflow.manager:LmemDeerFlowManager
+  backend_config:
+    project: deerflow
+    storage_path: ~/.lmem
+    per_user: true
+    per_agent: true
+    guidance_mode: purpose      # strict for weaker models
+    query_recall: true

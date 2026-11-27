@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "lmem": {
+      "command": "lmem",
+      "args": ["serve-mcp"]
+    }
+  }
+}

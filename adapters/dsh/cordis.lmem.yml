@@ -1,0 +1,10 @@
+# Overlay that mounts the lmem plugin. Paths must be absolute.
+#   pnpm dsh web --patch /abs/path/to/cordis.lmem.yml
+- insert:
+    - id: lmem
+      name: '/ABSOLUTE/PATH/TO/layered-memory/adapters/dsh/lmem-memory.ts'
+      config:
+        # url: http://127.0.0.1:7377
+        # project: my-project
+        autoStart: true
+        guidanceMode: purpose

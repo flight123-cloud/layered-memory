@@ -1,0 +1,562 @@
+"""Dreaming: the offline pass that keeps memory honest.
+
+Steps (each isolated: a failing step is logged and the rest still run):
+  1. verify     re-check due notes against transcripts (ground truth); fix wrong/stale ones
+  2. gap-fill   read sessions not yet dreamed over; add what nobody noted
+  3. integrate  fold verified notes into the wiki; strip invalidated claims
+  4. promote    rewrite MEMORY.md (the injected layer) under a hard budget
+  5. lint       regenerate index, fix dead links, find orphans, measure bloat
+  6. commit     atomic swap of the staged copy + git commit (rollback = git revert)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from .inject import budget, enforce_budget
+from .llm import LLM, complete_json
+from .store import Note, Store, now_iso, slug
+
+VOL_ORDER = {"high": 0, "medium": 1, "low": 2}
+RECHECK_DAYS = {"high": 1, "medium": 7, "low": 30}
+LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:\|([^\]]+))?\]\]")
+
+SYSTEM_BASE = ("You are the memory-consolidation process (\"dreaming\") of an AI agent. It runs offline, "
+               "between work sessions, over the agent's own records. Be precise and conservative.")
+
+VERIFY_PROMPT = """\
+Notes were written by the agent during past sessions. Each note is a PREDICTION that a fact or pattern will be
+useful later; it may have been wrong from the start or may have gone stale. Session transcripts are GROUND TRUTH.
+
+For each note, decide from the evidence shown:
+- "verified":  the evidence supports it and nothing later contradicts it.
+- "wrong":     the evidence contradicts it. Give corrected_claim if the evidence shows the right fact.
+- "stale":     it held once, but later events show it no longer does. Give corrected_claim if the current fact is shown.
+- "uncertain": not enough evidence either way.
+Later events (later timestamps) override earlier ones. Require a clear contradiction before saying wrong/stale.
+Judge only from the evidence shown, never from general knowledge.
+
+Return JSON only:
+{{"verdicts": [{{"id": "...", "verdict": "verified|wrong|stale|uncertain", "reason": "<one short sentence>",
+                 "corrected_claim": "<text or null>"}}]}}
+
+NOTES AND EVIDENCE:
+{items}
+"""
+
+GAP_PROMPT = """\
+Below are transcripts of recent work sessions, followed by what memory already holds.
+Find up to {n} things a FUTURE session would waste time or repeat mistakes without knowing, that memory does NOT
+already hold: tested rules, working strategies, dead ends and their causes, environment or tooling facts, user
+preferences, standing goals. Skip one-off task details and anything memory already covers.
+Each item must cite the transcript event that shows it, as "<session>#<turn>".
+
+Return JSON only:
+{{"notes": [{{"claim": "<1-2 self-contained sentences>", "evidence": "<session>#<turn>",
+              "confidence": 0.0-1.0, "volatility": "high|medium|low"}}]}}
+(volatility: high = may change within days, e.g. versions/status; low = stable conventions/preferences)
+
+ALREADY IN MEMORY:
+{known}
+
+TRANSCRIPTS:
+{transcripts}
+"""
+
+INTEGRATE_PROMPT = """\
+You maintain the agent's memory WIKI: a small set of linked markdown pages, each about one recurring subject
+(a component, a workflow, a recurring problem, the user's preferences...). It is a navigable map of what has been
+learned, not a log.
+
+Task: integrate the NEW VERIFIED NOTES and remove or correct every INVALIDATED CLAIM wherever it appears.
+Rules:
+- Prefer updating an existing page; create a page only for a subject that will recur.
+- Page format: "# Title", one summary line, then concise bullets. Link related pages with [[slug]].
+- Keep exact anything that must be exact (commands, paths, error strings, numbers, names, contract terms);
+  abstract the rest. Never paste transcripts. Keep each page under ~150 lines.
+- Slugs: lowercase ascii words joined by hyphens. Never write "index" (it is generated).
+- Return the FULL new content for every page you create or change; omit unchanged pages.
+{compress}
+Return JSON only:
+{{"pages": [{{"slug": "...", "title": "...", "content": "<full markdown>"}}],
+  "integrated": {{"<note id>": "<slug>"}}, "deleted": ["<slug>"]}}
+
+EXISTING PAGES (index):
+{index}
+
+FULL TEXT OF RELEVANT PAGES:
+{pages}
+
+NEW VERIFIED NOTES:
+{notes}
+
+INVALIDATED CLAIMS (remove or correct):
+{invalid}
+"""
+
+COMPRESS_HINT = ("- The wiki has grown too large relative to its sources. Merge overlapping pages, drop details that "
+                 "can be recovered by searching transcripts, and list merged-away slugs in \"deleted\".")
+
+PROMOTE_PROMPT = """\
+Write MEMORY.md: the small file injected at the start of EVERY future session. Every line costs tokens in every
+session and any error here spreads to every session, so include only what is verified and broadly useful:
+standing goals, the most important rules and preferences, key pitfalls. Point to details with [[slug]] wiki links
+instead of including them.
+HARD LIMIT: {lines} lines and {chars} characters. Use short sections with bullets. Output only the markdown.
+
+CURRENT MEMORY.md:
+{current}
+
+WIKI INDEX:
+{index}
+
+STRONGEST VERIFIED NOTES:
+{notes}
+"""
+
+
+@dataclass
+class DreamReport:
+    started: str = field(default_factory=now_iso)
+    finished: str = ""
+    dry_run: bool = False
+    verified: int = 0
+    wrong: int = 0
+    stale: int = 0
+    uncertain: int = 0
+    corrected: list[dict] = field(default_factory=list)
+    new_notes: int = 0
+    pages_created: list[str] = field(default_factory=list)
+    pages_updated: list[str] = field(default_factory=list)
+    pages_deleted: list[str] = field(default_factory=list)
+    links_fixed: int = 0
+    orphans: list[str] = field(default_factory=list)
+    memory_lines: int = 0
+    metrics: dict = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    sessions_processed: list[str] = field(default_factory=list)
+
+
+class DreamLocked(RuntimeError):
+    pass
+
+
+class Dreamer:
+    def __init__(self, store: Store, llm: LLM, *, max_verify: int = 40, verify_batch: int = 8,
+                 max_gap_sessions: int = 6, max_new_notes: int = 10, integrate_batch: int = 25):
+        self.store, self.llm = store, llm
+        cfg = store.config().get("dream", {})
+        self.max_verify = int(cfg.get("max_verify", max_verify))
+        self.verify_batch = verify_batch
+        self.max_gap_sessions = int(cfg.get("max_gap_sessions", max_gap_sessions))
+        self.max_new_notes = int(cfg.get("max_new_notes", max_new_notes))
+        self.integrate_batch = integrate_batch
+        self.max_pages = int(cfg.get("max_pages", 60))
+        self.max_wiki_ratio = float(cfg.get("max_wiki_to_source_ratio", 0.5))
+
+    # ------------------------------------------------------------ run -----
+    def run(self, dry_run: bool = False) -> DreamReport:
+        rep = DreamReport(dry_run=dry_run)
+        with self._lock():
+            stage = self._stage()
+            try:
+                self.notes_dir, self.wiki_dir, self.mem_file = stage / "notes", stage / "wiki", stage / "MEMORY.md"
+                self.invalidated: list[Note] = []
+                for name, step in (("verify", self._verify), ("gap-fill", self._gap_fill),
+                                   ("integrate", self._integrate), ("promote", self._promote), ("lint", self._lint)):
+                    try:
+                        step(rep)
+                    except Exception as exc:  # isolate steps
+                        rep.warnings.append(f"{name} failed: {type(exc).__name__}: {exc}")
+                rep.finished = now_iso()
+                if not dry_run:
+                    self._commit(stage, rep)
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
+        return rep
+
+    # ------------------------------------------------------- 1. verify ----
+    def _due(self, notes: list[Note]) -> list[Note]:
+        now = time.time()
+        due = []
+        for n in notes:
+            if n.status == "unverified":
+                due.append(n)
+            elif n.status == "verified":
+                last = _parse_ts(n.last_verified)
+                if last is None or now - last > RECHECK_DAYS.get(n.volatility, 7) * 86400:
+                    due.append(n)
+        due.sort(key=lambda n: (n.status != "unverified", VOL_ORDER.get(n.volatility, 1), n.created))
+        return due[: self.max_verify]
+
+    def _evidence(self, n: Note) -> str:
+        seen: set[str] = set()
+        chunks: list[str] = []
+        if n.evidence:
+            for e in self.store.event_window(n.evidence, 4):
+                seen.add(f"{e['session_id']}#{e['turn']}")
+                chunks.append(_fmt_event(e))
+        for hit in self.store.search(n.claim, limit=4, layers=("transcripts",)):
+            for e in self.store.event_window(hit["ref"], 1):
+                key = f"{e['session_id']}#{e['turn']}"
+                if key not in seen:
+                    seen.add(key)
+                    chunks.append(_fmt_event(e))
+        chunks.sort()  # by session/turn text; timestamps are inside each line
+        text = "\n".join(chunks)
+        return text[:3000] if text else "(no transcript evidence found)"
+
+    def _verify(self, rep: DreamReport) -> None:
+        notes = self.store.load_notes(self.notes_dir)
+        by_id = {n.id: n for n in notes}
+        due = self._due(notes)
+        for i in range(0, len(due), self.verify_batch):
+            batch = due[i:i + self.verify_batch]
+            items = "\n\n".join(
+                f"### NOTE {n.id} (written {n.created}, status {n.status}, volatility {n.volatility})\n"
+                f"CLAIM: {n.claim}\nEVIDENCE:\n{self._evidence(n)}" for n in batch)
+            out = complete_json(self.llm, SYSTEM_BASE, VERIFY_PROMPT.format(items=items))
+            for v in (out.get("verdicts", []) if isinstance(out, dict) else []):
+                n = by_id.get(str(v.get("id")))
+                if not n or n not in batch:
+                    continue
+                verdict = str(v.get("verdict", "uncertain"))
+                reason = str(v.get("reason", ""))[:300]
+                if verdict == "verified":
+                    n.status, n.last_verified = "verified", now_iso()
+                    n.confidence = min(1.0, max(n.confidence, 0.6) + 0.15)
+                    rep.verified += 1
+                elif verdict in ("wrong", "stale"):
+                    n.status, n.verify_note, n.last_verified = verdict, reason, now_iso()
+                    setattr(rep, verdict, getattr(rep, verdict) + 1)
+                    self.invalidated.append(n)
+                    fixed = (v.get("corrected_claim") or "").strip()
+                    if fixed and fixed.lower() != "null":
+                        new = Note(id=_new_id(), claim=fixed, evidence=n.evidence, confidence=0.8,
+                                   volatility=n.volatility, status="verified", last_verified=now_iso(),
+                                   verify_note=f"correction of {n.id}: {reason}", session_id=n.session_id,
+                                   tags=n.tags, supersedes=n.id)
+                        self.store.save_note(new, self.notes_dir)
+                        n.verify_note += f" -> superseded by {new.id}"
+                        rep.corrected.append({"old": n.claim, "new": fixed, "reason": reason})
+                else:
+                    n.confidence = round(n.confidence * 0.9, 3)
+                    n.verify_note = reason
+                    rep.uncertain += 1
+                self.store.save_note(n, self.notes_dir)
+
+    # ----------------------------------------------------- 2. gap-fill ----
+    def _gap_fill(self, rep: DreamReport) -> None:
+        pending = self.store.state().get("pending_sessions", [])
+        sessions = [s for s in pending if (self.store.transcripts_dir / f"{s}.jsonl").exists()]
+        sessions = sessions[-self.max_gap_sessions:]
+        rep.sessions_processed = pending[:]  # all pending are consumed, even if absent
+        if not sessions:
+            return
+        known = [n.claim for n in self.store.load_notes(self.notes_dir) if n.status in ("verified", "unverified")]
+        transcripts = "\n\n".join(f"=== SESSION {s} ===\n{_condense(self.store.read_session(s))}" for s in sessions)
+        out = complete_json(self.llm, SYSTEM_BASE, GAP_PROMPT.format(
+            n=self.max_new_notes, known="\n".join(f"- {k}" for k in known[-150:]) or "(nothing yet)",
+            transcripts=transcripts))
+        for item in (out.get("notes", []) if isinstance(out, dict) else [])[: self.max_new_notes]:
+            claim = str(item.get("claim", "")).strip()
+            if not claim or _near_duplicate(claim, known):
+                continue
+            ev = str(item.get("evidence", ""))
+            if ev and not self.store.event_window(ev, 0):
+                ev = ""
+            note = Note(id=_new_id(), claim=claim, evidence=ev, confidence=float(item.get("confidence", 0.7)),
+                        volatility=str(item.get("volatility", "medium")) if item.get("volatility") in VOL_ORDER else "medium",
+                        status="verified" if ev else "unverified", last_verified=now_iso() if ev else "",
+                        verify_note="derived from transcript by dreaming", session_id=ev.partition("#")[0])
+            self.store.save_note(note, self.notes_dir)
+            known.append(claim)
+            rep.new_notes += 1
+
+    # ---------------------------------------------------- 3. integrate ----
+    def _integrate(self, rep: DreamReport) -> None:
+        notes = self.store.load_notes(self.notes_dir)
+        todo = [n for n in notes if n.status == "verified" and not n.wiki_page]
+        compress = bool(self.store.state().get("flags", {}).get("compress_needed"))
+        if not todo and not self.invalidated and not compress:
+            return
+        by_id = {n.id: n for n in notes}
+        batches = [todo[i:i + self.integrate_batch] for i in range(0, len(todo), self.integrate_batch)] or [[]]
+        for bi, batch in enumerate(batches):
+            pages = {k: v for k, v in self.store.wiki_pages(self.wiki_dir).items() if k != "index"}
+            relevant: list[str] = []
+            for n in self.invalidated if bi == 0 else []:
+                if n.wiki_page in pages and n.wiki_page not in relevant:
+                    relevant.append(n.wiki_page)
+            for n in batch:
+                for slug_ in _related_pages(n.claim, pages):
+                    if slug_ not in relevant:
+                        relevant.append(slug_)
+            if compress and bi == 0:
+                relevant += [k for k in sorted(pages, key=lambda k: -len(pages[k])) if k not in relevant]
+            relevant = relevant[:8]
+            out = complete_json(self.llm, SYSTEM_BASE, INTEGRATE_PROMPT.format(
+                compress=COMPRESS_HINT if compress and bi == 0 else "",
+                index="\n".join(f"- {k}: {_title(v)}" for k, v in pages.items()) or "(empty wiki)",
+                pages="\n\n".join(f"--- {k}.md ---\n{pages[k]}" for k in relevant) or "(none)",
+                notes="\n".join(f"- [{n.id}] {n.claim}" for n in batch) or "(none)",
+                invalid="\n".join(f"- {n.claim}  (why: {n.verify_note})" for n in (self.invalidated if bi == 0 else []))
+                or "(none)"), max_tokens=8000)
+            if not isinstance(out, dict):
+                raise ValueError("integrate: expected a JSON object")
+            for p in out.get("pages", []):
+                s = slug(str(p.get("slug", "")))
+                content = str(p.get("content", "")).strip()
+                if not s or s == "index" or not content:
+                    continue
+                path = self.wiki_dir / f"{s}.md"
+                (rep.pages_updated if path.exists() else rep.pages_created).append(s)
+                path.write_text(content + "\n", encoding="utf-8")
+            for s in out.get("deleted", []) if compress else []:
+                path = self.wiki_dir / f"{slug(str(s))}.md"
+                if path.exists() and slug(str(s)) != "index":
+                    path.unlink()
+                    rep.pages_deleted.append(slug(str(s)))
+            mapping = out.get("integrated", {}) or {}
+            existing = set(self.store.wiki_pages(self.wiki_dir))
+            for n in batch:
+                target = slug(str(mapping.get(n.id, "")))
+                n.wiki_page = target if target in existing else "_seen"
+                self.store.save_note(n, self.notes_dir)
+        for n in self.invalidated:  # detach invalidated notes from pages
+            if n.id in by_id:
+                n.wiki_page = ""
+                self.store.save_note(n, self.notes_dir)
+
+    # ------------------------------------------------------ 4. promote ----
+    def _promote(self, rep: DreamReport) -> None:
+        max_lines, max_chars = budget(self.store)
+        pages = {k: v for k, v in self.store.wiki_pages(self.wiki_dir).items() if k != "index"}
+        notes = [n for n in self.store.load_notes(self.notes_dir) if n.status == "verified"]
+        notes.sort(key=lambda n: (VOL_ORDER.get(n.volatility, 1) * -1, -n.confidence))
+        current = self.mem_file.read_text(encoding="utf-8") if self.mem_file.exists() else "(none yet)"
+        text = self.llm.complete(SYSTEM_BASE, PROMOTE_PROMPT.format(
+            lines=int(max_lines * 0.8), chars=int(max_chars * 0.8), current=current,
+            index="\n".join(f"- [[{k}]] {_title(v)}: {_summary(v)}" for k, v in pages.items()) or "(empty)",
+            notes="\n".join(f"- {n.claim}" for n in notes[:40]) or "(none)"))
+        text = re.sub(r"^```(?:markdown|md)?\s*|\s*```$", "", text.strip())
+        if not text.strip():
+            raise ValueError("promote: empty MEMORY.md")
+        text, over = enforce_budget(text, max_lines, max_chars)
+        if over:
+            rep.warnings.append("MEMORY.md exceeded budget and was truncated")
+        self.mem_file.write_text(text + "\n", encoding="utf-8")
+        rep.memory_lines = len(text.splitlines())
+
+    # --------------------------------------------------------- 5. lint ----
+    def _lint(self, rep: DreamReport) -> None:
+        pages = {k: v for k, v in self.store.wiki_pages(self.wiki_dir).items() if k != "index"}
+        targets = set(pages) | {"index"}
+        linked: set[str] = set()
+
+        def fix(text: str) -> str:
+            def repl(m: re.Match) -> str:
+                s = slug(m.group(1))
+                if s in targets:
+                    linked.add(s)
+                    return m.group(0)
+                rep.links_fixed += 1
+                return m.group(2) or m.group(1)
+            return LINK_RE.sub(repl, text)
+
+        for k, v in pages.items():
+            new = fix(v)
+            if new != v:
+                (self.wiki_dir / f"{k}.md").write_text(new, encoding="utf-8")
+        if self.mem_file.exists():
+            mem = self.mem_file.read_text(encoding="utf-8")
+            new = fix(mem)
+            if new != mem:
+                self.mem_file.write_text(new, encoding="utf-8")
+        rep.orphans = sorted(set(pages) - linked)
+        index = ["# Memory wiki index", "", *(f"- [[{k}]] {_title(v)}: {_summary(v)}" for k, v in sorted(pages.items()))]
+        if rep.orphans:
+            index += ["", "## Not linked from any page", *(f"- [[{k}]]" for k in rep.orphans)]
+        (self.wiki_dir / "index.md").write_text("\n".join(index) + "\n", encoding="utf-8")
+
+        wiki_bytes = sum(len(v.encode()) for v in pages.values())
+        src_bytes = sum(p.stat().st_size for p in self.store.transcripts_dir.glob("*.jsonl"))
+        active = [n for n in self.store.load_notes(self.notes_dir) if n.status == "verified"]
+        ratio = round(wiki_bytes / src_bytes, 3) if src_bytes else 0.0
+        rep.metrics = {"wiki_pages": len(pages), "wiki_bytes": wiki_bytes, "transcript_bytes": src_bytes,
+                       "wiki_to_source_ratio": ratio, "verified_notes": len(active), "orphans": len(rep.orphans),
+                       "compress_needed": ratio > self.max_wiki_ratio or len(pages) > self.max_pages}
+
+    # ------------------------------------------------------- 6. commit ----
+    def _commit(self, stage: Path, rep: DreamReport) -> None:
+        root = self.store.root
+        for name in ("notes", "wiki"):
+            live, bak = root / name, root / f".{name}.bak"
+            shutil.rmtree(bak, ignore_errors=True)
+            live.rename(bak)
+            (stage / name).rename(live)
+            shutil.rmtree(bak, ignore_errors=True)
+        if (stage / "MEMORY.md").exists():
+            os.replace(stage / "MEMORY.md", root / "MEMORY.md")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        (root / "dreams" / f"{stamp}.json").write_text(json.dumps(asdict(rep), ensure_ascii=False, indent=2),
+                                                         encoding="utf-8")
+
+        def upd(s: dict) -> None:
+            s["pending_sessions"] = [x for x in s.get("pending_sessions", []) if x not in rep.sessions_processed]
+            s["last_dream"] = rep.finished
+            s.setdefault("flags", {})["inject_overflow"] = False
+            s["flags"]["compress_needed"] = bool(rep.metrics.get("compress_needed"))
+            s["metrics"] = rep.metrics
+        self.store.update_state(upd)
+        _git_commit(root, f"dream {stamp}: +{rep.new_notes} notes, {rep.verified} verified, "
+                          f"{rep.wrong + rep.stale} invalidated, {len(rep.pages_created)} new pages")
+
+    # ------------------------------------------------------- helpers ------
+    def _stage(self) -> Path:
+        root = self.store.root
+        stage = root / f".staging-{os.getpid()}-{int(time.time())}"
+        shutil.copytree(root / "notes", stage / "notes")
+        shutil.copytree(root / "wiki", stage / "wiki")
+        if (root / "MEMORY.md").exists():
+            shutil.copy2(root / "MEMORY.md", stage / "MEMORY.md")
+        return stage
+
+    def _lock(self):
+        return _Lock(self.store.root / "dream.lock")
+
+
+class _Lock:
+    def __init__(self, path: Path, stale_after: int = 3600):
+        self.path, self.stale_after = path, stale_after
+
+    def __enter__(self):
+        if self.path.exists() and time.time() - self.path.stat().st_mtime > self.stale_after:
+            self.path.unlink(missing_ok=True)
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError as exc:
+            raise DreamLocked(f"another dream is running ({self.path})") from exc
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return self
+
+    def __exit__(self, *exc):
+        self.path.unlink(missing_ok=True)
+
+
+def is_dreaming(store: Store) -> bool:
+    p = store.root / "dream.lock"
+    return p.exists() and time.time() - p.stat().st_mtime < 3600
+
+
+def maybe_dream_async(store: Store) -> bool:
+    """Spawn a detached dream if enough sessions are pending. Returns True if spawned."""
+    cfg = store.config()
+    if not cfg.get("auto_dream", True) or os.environ.get("LMEM_DISABLE_HOOKS"):
+        return False
+    every = int(cfg.get("dream_every", 6))
+    if len(store.state().get("pending_sessions", [])) < every or is_dreaming(store):
+        return False
+    log = (store.root / "dreams" / "last-run.log").open("a")
+    subprocess.Popen([sys.executable, "-m", "lmem", "dream", "--root", str(store.root), "--project", store.project],
+                     stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+                     env={**os.environ, "LMEM_DISABLE_HOOKS": "1"})
+    return True
+
+
+# ------------------------------------------------------------ utilities ----
+
+def _new_id() -> str:
+    from .store import new_note_id
+    return new_note_id()
+
+
+def _parse_ts(ts: str) -> float | None:
+    try:
+        return time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, TypeError):
+        return None
+
+
+def _fmt_event(e: dict, width: int = 600) -> str:
+    tool = f" {e['tool_name']}" if e.get("tool_name") else ""
+    err = " ERROR" if e.get("is_error") else ""
+    content = e["content"].replace("\n", " ")
+    return f"[{e['session_id']}#{e['turn']} {e.get('ts', '')} {e['role']}{tool}{err}] {content[:width]}"
+
+
+def _condense(events: list[dict], budget_chars: int = 6000) -> str:
+    """Keep what matters for gap-filling: user turns, errors, tool calls, the final answer."""
+    keep = []
+    for i, e in enumerate(events):
+        if e["role"] == "user" or e.get("is_error") or i == len(events) - 1:
+            keep.append(_fmt_event(e, 500))
+        elif e["role"] in ("assistant", "tool_call"):
+            keep.append(_fmt_event(e, 200))
+        else:
+            keep.append(_fmt_event(e, 120))
+    text = "\n".join(keep)
+    if len(text) > budget_chars:
+        half = budget_chars // 2
+        text = text[:half] + "\n…\n" + text[-half:]
+    return text
+
+
+def _tokens(text: str) -> set[str]:
+    words = set(re.findall(r"[a-z0-9_./\-]{3,}", text.lower()))
+    cjk = re.findall(r"[一-鿿]", text)
+    words |= {a + b for a, b in zip(cjk, cjk[1:])}
+    return words
+
+
+def _near_duplicate(claim: str, known: list[str], threshold: float = 0.8) -> bool:
+    t = _tokens(claim)
+    if not t:
+        return claim in known
+    for k in known:
+        kt = _tokens(k)
+        if kt and len(t & kt) / len(t | kt) >= threshold:
+            return True
+    return False
+
+
+def _related_pages(claim: str, pages: dict[str, str], k: int = 3) -> list[str]:
+    t = _tokens(claim)
+    scored = sorted(((len(t & _tokens(v)), s) for s, v in pages.items()), reverse=True)
+    return [s for score, s in scored[:k] if score >= 2]
+
+
+def _title(text: str) -> str:
+    for line in text.splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+    return text.strip().splitlines()[0][:60] if text.strip() else ""
+
+
+def _summary(text: str) -> str:
+    lines = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith("#")]
+    return lines[0][:120] if lines else ""
+
+
+def _git_commit(root: Path, message: str) -> None:
+    if not shutil.which("git"):
+        return
+    try:
+        if not (root / ".git").exists():
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            (root / ".gitignore").write_text("index.db*\n*.lock\n.staging-*\n.*.bak\nstate.json\n*.tmp\n"
+                                             "dreams/last-run.log\n")
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        subprocess.run(["git", "-c", "user.name=lmem", "-c", "user.email=lmem@localhost", "commit", "-q",
+                        "-m", message], cwd=root, check=False, capture_output=True)
+    except Exception:
+        pass

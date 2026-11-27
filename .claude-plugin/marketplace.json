@@ -1,0 +1,11 @@
+{
+  "name": "lmem",
+  "owner": { "name": "lmem" },
+  "plugins": [
+    {
+      "name": "lmem",
+      "source": "./adapters/claude-code",
+      "description": "Layered memory with offline dreaming"
+    }
+  ]
+}
