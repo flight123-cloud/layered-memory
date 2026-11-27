@@ -455,8 +455,11 @@ import json, subprocess, sys
 sid, tp, root = sys.argv[1], sys.argv[2], sys.argv[3]
 hook = json.dumps({"session_id": sid, "transcript_path": tp, "cwd": root})
 # like Claude Code: hooks run through a shell, the MCP server is spawned directly
-subprocess.run(["sh", "-c", f"{sys.executable} -m lmem hook session-start"], input=hook, text=True,
-               capture_output=True, check=True, cwd=root)
+h = subprocess.run(["sh", "-c", f"{sys.executable} -m lmem hook session-start"], input=hook, text=True,
+                   capture_output=True, check=True, cwd=root)
+import os
+from lmem import sessions
+diag = {"fake_pid": os.getpid(), "fake_ancestors": sessions.ancestors(), "hook_stderr": h.stderr[-800:]}
 with open(tp, "a") as f:  # the conversation moves on after the last Stop hook
     f.write(json.dumps({"type": "user", "message": {"role": "user", "content": f"later turn in {sid}"}}) + "\n")
 msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
@@ -464,7 +467,8 @@ msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
          "params": {"name": "memory_note", "arguments": {"claim": f"note from {sid}"}}}]
 r = subprocess.run([sys.executable, "-m", "lmem", "serve-mcp"], input="\n".join(map(json.dumps, msgs)) + "\n",
                    text=True, capture_output=True, check=True, cwd=root)
-print(r.stdout)
+diag["mcp_stderr"] = r.stderr[-800:]
+print(json.dumps(diag))
 '''
 
 
@@ -480,14 +484,17 @@ def test_mcp_finds_its_own_session_among_concurrent_ones(tmp_path):
                                 for i in range(3)) + "\n")
         procs.append(subprocess.Popen([sys.executable, "-c", FAKE_CLAUDE, sid, str(tp), str(ROOT)], env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+    diags = []
     for p in procs:
         out, err = p.communicate(timeout=60)
         assert p.returncode == 0, err
+        diags.append(out.strip().splitlines()[-1])
     store = Store("shared", home=tmp_path / "home")
+    reg = {f.name: f.read_text() for f in sorted((store.root / "sessions").glob("*.json"))}
     notes = {n.claim: n for n in store.load_notes()}
     for sid in ("sess-a", "sess-b"):
         n = notes[f"note from {sid}"]
-        assert n.session_id == sid
+        assert n.session_id == sid, f"registry={reg}\ndiag={diags}"
         assert n.evidence == f"{sid}#3"  # the turn written after the last hook, not #2
         assert store.read_session(sid)[3]["content"] == f"later turn in {sid}"
 
