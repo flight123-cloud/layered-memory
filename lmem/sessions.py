@@ -58,35 +58,36 @@ def _alive(pid: int) -> bool:
         return False
 
 
-def _path(store: Store):
-    return store.root / "sessions.json"
-
-
-def _load(store: Store) -> dict:
-    try:
-        return json.loads(_path(store).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+def _dir(store: Store):
+    return store.root / "sessions"
 
 
 def register(store: Store, session_id: str, transcript_path: str = "") -> None:
-    """Called from a hook: map this hook's nearest ancestors to the session."""
-    entry = {"session_id": session_id, "transcript_path": transcript_path, "ts": time.time()}
-    with store._lock:
-        reg = {k: v for k, v in _load(store).items() if k.isdigit() and _alive(int(k))}
-        for pid in ancestors()[:REGISTER_DEPTH]:
-            reg[str(pid)] = entry
-        p = _path(store)
-        tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(reg), encoding="utf-8")
+    """Called from a hook: map this hook's nearest ancestors to the session.
+
+    One small file per ancestor pid, each written atomically: two sessions starting at the same
+    moment never read-modify-write a shared file, so neither can overwrite the other's entry."""
+    d = _dir(store)
+    d.mkdir(exist_ok=True)
+    data = json.dumps({"session_id": session_id, "transcript_path": transcript_path, "ts": time.time()})
+    for pid in ancestors()[:REGISTER_DEPTH]:
+        p = d / f"{pid}.json"
+        tmp = d / f".{pid}.{os.getpid()}.tmp"
+        tmp.write_text(data, encoding="utf-8")
         os.replace(tmp, p)
+    for p in d.glob("*.json"):  # forget processes that are gone (their pid may be reused later)
+        if p.stem.isdigit() and not _alive(int(p.stem)):
+            p.unlink(missing_ok=True)
 
 
 def lookup(store: Store) -> dict | None:
     """Called from the MCP server: the session registered by our nearest ancestor, if any."""
-    reg = _load(store)
+    d = _dir(store)
     for pid in ancestors():
-        hit = reg.get(str(pid))
-        if hit and hit.get("session_id"):
+        try:
+            hit = json.loads((d / f"{pid}.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if hit.get("session_id"):
             return hit
     return None

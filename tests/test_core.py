@@ -512,3 +512,15 @@ def test_correction_reuses_note_that_already_states_it(store):
     assert len(store.load_notes()) == 2  # no third, duplicate note
     assert store.get_note(old.id).status == "stale" and good.id in store.get_note(old.id).verify_note
     assert rep.corrected[0]["new"] == good.claim
+
+
+def test_session_registry_survives_interleaved_hooks(store, monkeypatch):
+    """Two hooks registering at the same moment must not erase each other (lost update)."""
+    from lmem import sessions
+    monkeypatch.setattr(sessions, "_alive", lambda pid: True)
+    monkeypatch.setattr(sessions, "ancestors", lambda pid=None, depth=12: [9001, 500, 400])  # hook A
+    sessions.register(store, "sess-a")
+    monkeypatch.setattr(sessions, "ancestors", lambda pid=None, depth=12: [9002, 500, 400])  # hook B, shared parents
+    sessions.register(store, "sess-b")
+    monkeypatch.setattr(sessions, "ancestors", lambda pid=None, depth=12: [9001, 500, 400])  # MCP server of A
+    assert sessions.lookup(store)["session_id"] == "sess-a"
