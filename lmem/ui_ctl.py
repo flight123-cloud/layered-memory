@@ -61,6 +61,8 @@ def _healthy(port: int, timeout: float = 1.0) -> bool:
 
 
 def run(args, default_project: str | None) -> int:
+    if os.environ.get("LMEM_UI_BACKGROUND"):
+        print(f"lmem ui: starting (pid {os.getpid()})", file=sys.stderr, flush=True)
     from .ui import make_server, ui_token
     home = lmem_home(args.home)
     st = _read_state(home)
@@ -104,7 +106,8 @@ def start(args) -> int:
     if st:
         print(f"already running (pid {st['pid']}, port {st['port']})")
         return 0
-    cmd = [sys.executable, "-m", "lmem"]
+    # -X faulthandler: if it hangs, SIGABRT makes it write every thread's stack to the log.
+    cmd = [sys.executable, "-X", "faulthandler", "-m", "lmem"]
     if args.home:
         cmd += ["--home", args.home]
     if args.project:
@@ -115,7 +118,7 @@ def start(args) -> int:
     home.mkdir(parents=True, exist_ok=True)
     with (home / "ui.log").open("a") as log:
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
+                                start_new_session=True, env={**os.environ, "LMEM_UI_BACKGROUND": "1"})
     deadline = time.monotonic() + 20  # cold Python start-up can be slow (CI runners, small servers)
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -124,11 +127,20 @@ def start(args) -> int:
             print(f"started on port {args.port}\n{_url(home, args.port)}")
             return 0
         time.sleep(0.2)
+    if proc.poll() is None:
+        why = "it is still running but does not answer; stack dump follows"
+        try:
+            os.kill(proc.pid, signal.SIGABRT)
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            proc.kill()
+    else:
+        why = f"it exited with code {proc.returncode}"
     try:
-        tail = "".join((home / "ui.log").read_text(errors="replace").splitlines(keepends=True)[-15:])
+        tail = "".join((home / "ui.log").read_text(errors="replace").splitlines(keepends=True)[-40:])
     except OSError:
         tail = ""
-    print(f"lmem ui did not come up (see {home / 'ui.log'}):\n{tail}", file=sys.stderr)
+    print(f"lmem ui did not come up: {why} (log: {home / 'ui.log'}):\n{tail}", file=sys.stderr)
     return 1
 
 
