@@ -36,6 +36,7 @@ One framework-agnostic core, zero dependencies, adapters for **Claude Code**, **
 | 🌙 **Offline dreaming that corrects itself** | Wrong and outdated notes are caught against the transcript and replaced, user corrections win over older beliefs, and notes that never find evidence expire instead of lingering. |
 | 📏 **Hard-budgeted injection** | `MEMORY.md` is capped (200 lines / 8,000 chars by default) and truncated by code, not by hoping the model is brief. The model has **no tool** to write it: one bad session can't poison every future one. |
 | 🛡️ **Prompt-injection aware** | Tool output and fetched pages are data, never rules. Notes mined from transcripts must pass independent verification. The `claude` CLI backend runs with no tools, no MCP, in an empty temp dir. |
+| 🔎 **Look back, and correct** | `lmem ui` opens a local page that traces every note to the transcript turn it came from and shows what each dream changed. Confirm, reject or correct a note in place; the next dream applies it. |
 | ⏪ **Reversible** | Every dream is staged, merged file by file and committed to git with a JSON report. A bad dream is one `git revert` away; `--dry-run` writes nothing. |
 | 🔌 **One core, four frameworks** | Python stdlib only. Plugs in through hooks + MCP, a native provider, a memory backend, or a local HTTP API. |
 | 🧵 **Safe with concurrent sessions** | Notes written mid-dream are kept, each MCP server finds its *own* Claude Code session through the process tree, and SQLite contention waits instead of failing. |
@@ -59,6 +60,31 @@ No duplicate notes, no injected command. The resulting `MEMORY.md` leads with *"
 is pnpm, not npm"* and links to `[[package-manager]]` and `[[running-tests]]` wiki pages.
 This scenario ships as an opt-in test you can rerun against any model
 ([`tests/test_real_llm.py`](tests/test_real_llm.py)).
+
+## 🔎 Look back: `lmem ui`
+
+```bash
+lmem ui        # opens http://127.0.0.1:7378 in your browser
+```
+
+![lmem ui: a note marked wrong by dreaming, its replacement, and its history](docs/ui-notes.png)
+
+| View | What you can answer |
+|---|---|
+| **Overview** | How much is remembered, how much is verified, when the last dream ran, what changed recently |
+| **Injected memory** | Exactly what the agent sees at session start, and how much of the budget it uses |
+| **Notes** | Where a note came from (jump to the transcript turn), every verdict it got and why, what replaced it |
+| **Dreams** | What each dream verified, corrected, expired and added, which wiki pages changed, and a diff of `MEMORY.md` |
+| **Wiki** | Pages with their backlinks and the notes behind them |
+| **Transcripts** | The ground truth, with the notes each turn gave rise to |
+
+You can also act on a note: **confirm** it, **mark it wrong**, **correct** it with your own words, or
+**send it back for re-check**. Actions change notes only. Rejected notes are removed from the wiki
+and `MEMORY.md` by the next dream (there's a **Dream now** button), and dreaming never re-verifies
+a note you rejected. Every action is logged and committed, and shows in the note's history.
+
+The page is local only: it binds `127.0.0.1`, logs in through a one-time link printed at startup,
+loads nothing from the internet, and follows your browser's language (Chinese or English).
 
 ## 🏗️ How it works
 
@@ -128,6 +154,7 @@ export LMEM_LLM=openai LMEM_LLM_BASE_URL=https://api.deepseek.com \
 | `lmem wiki [page]` | read a wiki page (`index` by default) |
 | `lmem dream [--dry-run] [--background]` | run a dream now |
 | `lmem status` | sessions, notes by status, pending dreams, metrics |
+| `lmem ui [--port 7378] [--no-open]` | open the local viewer to look back and correct notes |
 | `lmem serve-mcp` / `lmem serve-http` | expose memory over MCP (stdio) or a local HTTP API |
 
 ## 🔌 Integrations
@@ -213,6 +240,10 @@ and ends the session on `agent/disposed`. The plugin reads the HTTP token automa
   `Origin`s and foreign `Host`s (CSRF, DNS rebinding) and only accepts JSON bodies.
   `--no-token` opts out.
 - **Auditable and reversible.** Every dream leaves a JSON report and a git commit.
+- **A viewer that stays local.** `lmem ui` binds `127.0.0.1` only, needs the one-time login link
+  (HttpOnly, SameSite=Strict cookie), checks `Host` and `Origin`, and serves a page with a strict
+  Content-Security-Policy and no external resources. Transcripts may contain secrets; they never
+  leave your machine.
 
 ## ⚙️ Configuration
 
@@ -253,8 +284,11 @@ LMEM_REAL_LLM=1 python -m pytest -q tests/test_real_llm.py -s   # one real dream
 
 The core suite replays a planted-wrong-note experiment with a scripted model, and covers
 dry runs, step isolation, notes written mid-dream, the MCP protocol, the HTTP API and its
-security checks, Claude Code hooks, concurrent sessions and SQLite contention. CI runs it on
+security checks, Claude Code hooks, concurrent sessions, SQLite contention, user actions and the
+`lmem ui` API and its login and CSRF guards. CI runs it on
 Python 3.10–3.13 (Linux) and macOS, and type-checks the DSH plugin.
+
+See [ROADMAP.md](ROADMAP.md) for what's next (a memory timelapse is planned for 0.3).
 
 ## ⚠️ Limitations
 

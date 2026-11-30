@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lmem</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#eee);--mute:light-dark(#6b6b6b,#9a9a9a);--line:light-dark(#e3e3e3,#2a2a2a);--soft:light-dark(#f5f5f4,#181818);--red:light-dark(#e4002b,#ff4d6a);--amber:light-dark(#a35f00,#e0a040);--green:light-dark(#137a3a,#4cc276);--blue:light-dark(#0b4f8a,#6aa8e6);--sel:light-dark(#fff4c2,#3a3313)}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Microsoft YaHei","Segoe UI",system-ui,sans-serif;margin:0;overflow-x:clip}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+a{color:var(--blue);text-decoration:none;cursor:pointer}a:hover{text-decoration:underline}
+.mono,code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
+code{background:var(--soft);padding:1px 4px;border-radius:3px;overflow-wrap:anywhere}
+pre{background:var(--soft);padding:10px 12px;border-radius:6px;overflow-x:auto}
+.num{font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.top{display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap;border-bottom:3px solid var(--ink);padding:12px max(3vw,16px)}
+.brand{font-weight:800;font-size:20px;letter-spacing:-.02em}
+select,input,textarea{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+.search{margin-left:auto;width:min(320px,100%)}
+.search input{width:100%}
+.lang{border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:13px}
+.shell{display:grid;grid-template-columns:200px minmax(0,1fr);min-height:calc(100vh - 60px)}
+nav{border-right:1px solid var(--line);padding:18px 0}
+nav button{display:flex;justify-content:space-between;width:100%;padding:10px 20px;text-align:left;border-left:3px solid transparent}
+nav button:hover{background:var(--soft)}
+nav button.on{border-left-color:var(--red);font-weight:700;background:var(--soft)}
+nav small{color:var(--mute);font-weight:400}
+main{padding:24px max(3vw,16px) 64px}
+h1{font-size:clamp(26px,3.4vw,34px);line-height:1.15;letter-spacing:-.02em;margin:0 0 6px}
+h2{font-size:17px;margin:28px 0 10px}
+.lead{color:var(--mute);margin:0 0 20px;max-width:72ch}
+.banner{border:1px solid var(--amber);background:color-mix(in srgb,var(--amber) 10%,transparent);border-radius:6px;padding:10px 14px;margin:0 0 18px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.banner.info{border-color:var(--line);background:var(--soft)}
+.btn{border:1px solid var(--ink);border-radius:6px;padding:6px 14px;font-size:14px;white-space:nowrap}
+.btn.primary{background:var(--ink);color:var(--bg)}
+.btn.danger{border-color:var(--red);color:var(--red)}
+.btn:disabled{opacity:.45;cursor:default}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));border-top:1px solid var(--ink)}
+.stat{padding:14px 16px 14px 0;border-bottom:1px solid var(--line)}
+.stat .num{font-size:32px;line-height:1}
+.stat div:last-child{color:var(--mute);font-size:13px;margin-top:4px}
+.bar{display:flex;height:14px;border-radius:2px;overflow:hidden;margin:10px 0 8px;background:var(--soft)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mute)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.chip{display:inline-flex;align-items:center;font-size:12px;font-weight:500;padding:1px 8px;border-radius:99px;border:1px solid currentColor;white-space:nowrap;line-height:18px}
+.s-verified,.v-verified,.v-added{color:var(--green)}.s-unverified,.s-superseded,.v-uncertain{color:var(--mute)}.s-wrong,.v-wrong,.v-removed{color:var(--red)}.s-stale,.v-stale,.v-expired{color:var(--amber)}
+.grid2{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:28px;align-items:start}
+.rows{border-top:1px solid var(--ink)}
+.row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:baseline;padding:11px 8px;border-bottom:1px solid var(--line);cursor:pointer;width:100%;text-align:left}
+.row:hover{background:var(--soft)}.row.on{background:var(--sel)}
+.when{color:var(--mute);font-size:13px;white-space:nowrap}
+.claim{overflow-wrap:anywhere}
+.struck{text-decoration:line-through;color:var(--mute)}
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.filters button{border:1px solid var(--line);border-radius:99px;padding:5px 12px;font-size:13px}
+.filters button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.panel{border:1px solid var(--line);border-radius:6px;padding:18px;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}
+.panel h3{font-size:19px;line-height:1.4;margin:8px 0 12px;overflow-wrap:anywhere}
+.kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 16px;font-size:14px;margin:0 0 14px}
+.kv dt{color:var(--mute)}.kv dd{margin:0;overflow-wrap:anywhere}
+.quote{border-left:3px solid var(--ink);padding:8px 12px;background:var(--soft);font-size:14px;margin:6px 0 12px;overflow-wrap:anywhere}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 16px}
+.form{border:1px solid var(--line);border-radius:6px;padding:12px;margin:0 0 16px;display:grid;gap:8px}
+.form textarea{width:100%;min-height:64px;resize:vertical}
+.form label{font-size:13px;color:var(--mute)}
+.trail{list-style:none;margin:0;padding:0 0 0 18px;border-left:2px solid var(--line)}
+.trail li{position:relative;padding:0 0 14px;overflow-wrap:anywhere}
+.trail li::before{content:"";position:absolute;left:-24px;top:7px;width:10px;height:10px;border-radius:50%;background:var(--bg);border:2px solid var(--dot,var(--ink))}
+.trail .t{font-size:13px;color:var(--mute)}
+.ev{display:grid;grid-template-columns:3.2em 6.5em minmax(0,1fr);gap:10px;padding:9px 8px;border-bottom:1px solid var(--line);font-size:14px}
+.ev.hl{background:var(--sel);box-shadow:inset 3px 0 0 var(--red)}
+.ev .role{font-size:12px;color:var(--mute)}
+.ev .body{overflow-wrap:anywhere;white-space:pre-wrap}
+.ev .err{color:var(--red)}
+.cites{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;white-space:normal}
+.cites button{text-align:left;font-size:13px}
+.dream{display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:16px;padding:18px 0;border-bottom:1px solid var(--line)}
+.dream .no{font-size:30px;line-height:1}
+.counts{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--mute);margin:4px 0 10px}
+.counts b{color:var(--ink)}
+.diff{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;border:1px solid var(--line);border-radius:6px;overflow-x:auto;margin-top:6px}
+.diff div{padding:2px 12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.diff .a{background:color-mix(in srgb,var(--green) 14%,transparent)}
+.diff .d{background:color-mix(in srgb,var(--red) 12%,transparent);text-decoration:line-through;color:var(--mute)}
+.change{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:10px;align-items:baseline;font-size:14px;padding:8px 0;border-bottom:1px dashed var(--line)}
+.md{max-width:78ch;overflow-wrap:anywhere}
+.md h1,.md h2,.md h3,.md h4{font-size:16px;margin:16px 0 6px}
+.md>h1:first-child,.md>h2:first-child{font-size:22px;margin-top:0}
+.md ul{margin:4px 0;padding-left:20px}
+.md li{margin:3px 0}
+.meter{display:grid;grid-template-columns:repeat(auto-fit,minmax(14em,1fr));gap:16px;margin:0 0 20px}
+.track{height:8px;background:var(--soft);border-radius:4px;overflow:hidden;margin-top:6px}
+.fill{height:100%;background:var(--ink)}
+.wikigrid{display:grid;grid-template-columns:220px minmax(0,1fr);gap:28px}
+.pages button{display:block;width:100%;text-align:left;padding:7px 10px;border-radius:4px}
+.pages button.on{background:var(--soft);font-weight:700}
+.back{margin-top:24px;padding-top:12px;border-top:1px solid var(--line);font-size:14px;color:var(--mute)}
+.sessions{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}
+.sessions button{border:1px solid var(--line);border-radius:6px;padding:6px 12px;font-size:13px;text-align:left;max-width:100%}
+.sessions button.on{border-color:var(--ink);box-shadow:inset 0 -3px 0 var(--red)}
+.empty{color:var(--mute);padding:24px 0}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:6px;font-size:14px;max-width:min(560px,92vw);z-index:9}
+@media(max-width:860px){.shell{grid-template-columns:minmax(0,1fr)}nav{display:flex;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line);padding:0}nav button{width:auto;white-space:nowrap;padding:10px 14px;border-left:0;border-bottom:3px solid transparent}nav button.on{border-bottom-color:var(--red)}nav small{margin-left:6px}.grid2,.wikigrid{grid-template-columns:minmax(0,1fr)}.panel{position:static;max-height:none}.search{width:100%;margin-left:0}}
+@media(max-width:600px){.ev{grid-template-columns:2.6em minmax(0,1fr)}.ev .role,.ev .body{grid-column:2}.dream,.change{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="brand">lmem</div>
+  <select id="proj" aria-label="project"></select>
+  <label class="search"><input id="q" aria-label="search"></label>
+  <button class="lang" id="lang"></button>
+</div>
+<div class="shell"><nav id="nav"></nav><main id="view"></main></div>
+<div class="toast" id="toast" hidden></div>
+<script>
+{
+const T = {
+zh:{overview:'概览',memory:'注入内容',notes:'笔记',dreams:'做梦记录',wiki:'Wiki',sessions:'对话记录',search:'检索',
+ searchPh:'检索笔记、wiki、对话记录',
+ verified:'已验证',unverified:'待核对',wrong:'错误',stale:'已过时',superseded:'已取代',all:'全部',
+ added:'新增',uncertain:'证据不足',expired:'已过期',removed:'已移除',
+ ovTitle:'记忆概览',ovLead:'上次做梦：{last}。还有 {pending} 个会话等待下次做梦（每 {every} 个自动做一次）。',ovNever:'还没有做过梦',
+ stSessions:'已归档会话',stNotes:'笔记',stVerified:'已验证',stWiki:'wiki 页面',stPending:'待做梦会话',stRatio:'wiki / 记录体积比',
+ noteStatus:'笔记状态',recent:'最近变化',
+ rDream:'做梦 #{n}：{s}',rNote:'新笔记：{c}',rAction:'{a}：{c}',
+ aconfirm:'你确认了',amark_wrong:'你标记为错误',acorrect:'你更正了',arecheck:'你退回重新核对',
+ pendingBanner:'有 {n} 条你否定的笔记，会在下次做梦时从 wiki 和注入内容中移除。',dreamNow:'立即做梦',dreaming:'正在做梦…',
+ dreamStarted:'已开始做梦，完成后页面会自动刷新。',dreamDone:'做梦完成。',
+ memTitle:'会话开头注入的内容',memLead:'Agent 每次会话开始时看到的就是这些。只有做梦能修改它。',memBoot:'还没有做过梦：这是从最可靠的笔记临时拼出的内容。',
+ lines:'行',chars:'字符',whyHere:'想知道某条为什么在这里？到 {link} 查看每次的改动。',
+ notesLead:'每条笔记都是一次"预测"，做梦时拿对话记录核对。点开可以追溯它从哪来、经历了什么，也可以直接纠正。',
+ pick:'选择一条笔记',id:'编号',source:'出处',confidence:'置信度',volatility:'易变性',vlow:'低（每月复查）',vmedium:'中（每周复查）',vhigh:'高（每天复查）',
+ inWiki:'所在 wiki',uncCount:'证据不足',uncOf:'{n} / 3 次，满 3 次将过期',replacedBy:'已由 {link} 取代：',replaces:'取代了 {link}：',
+ pendingRemoval:'下次做梦时会从 wiki 和注入内容中移除。',
+ doConfirm:'确认无误',doWrong:'标记为错误',doCorrect:'更正',doRecheck:'退回重新核对',
+ reason:'原因（可选，会记录在笔记经历里）',newClaim:'更正后的内容',submit:'提交',cancel:'取消',
+ hintWrong:'标记后笔记会保留以便追溯，下次做梦时从 wiki 和注入内容中移除，做梦不会再把它判回正确。',
+ hintCorrect:'会生成一条以你的内容为准的已验证笔记，旧笔记标为已取代。',
+ hintRecheck:'笔记会变回待核对，下次做梦时重新拿对话记录核对。也可以用来撤销误操作。',
+ hintConfirm:'笔记会直接变为已验证。',
+ okConfirm:'已确认。',okWrong:'已标记为错误。下次做梦时生效。',okCorrect:'已更正。下次做梦时生效。',okRecheck:'已退回，下次做梦时重新核对。',
+ created:'写入',oagent:'由 Agent 写入（memory_note）',odream:'做梦时从对话记录中发现',ocorrection:'作为更正写入',ouser:'由你写入',
+ dreamVerdict:'做梦 #{n}：{v}',userAct:'{a}',
+ dreamsLead:'每次做梦都是一次 git 提交。这里列出它核对了什么、改了什么，以及注入内容的前后差异。',
+ noDreams:'还没有做过梦。默认每结束 {every} 个会话自动做一次，也可以点"立即做梦"。',
+ cNew:'新增',cVerified:'验证',cWrong:'错误',cStale:'过时',cUncertain:'证据不足',cExpired:'过期',
+ userRemoved:'按你的操作移除',wikiChanged:'wiki：',wNew:'新建',wUpd:'更新',wDel:'删除',memChanged:'注入内容变化：',memSame:'注入内容没有变化',
+ undo:'撤销这次做梦：在 {root} 中 git revert 提交信息以 "dream {file}" 开头的那次提交。',warnings:'警告',sessionsRead:'读取的会话',
+ wikiLead:'做梦把已验证的笔记整理成互相链接的页面。',noWiki:'还没有 wiki 页面，第一次做梦后会生成。',
+ backlinks:'引用本页',inMemory:'注入内容',sourceNotes:'来源笔记',none:'无',
+ sessLead:'基准真相。做梦时笔记就是拿这里的原文对质；标黄的是你从笔记跳过来的那一轮。',noSessions:'还没有归档的对话。',turns:'{n} 轮',
+ ruser:'用户',rassistant:'助手',rtool_call:'工具调用',rtool_result:'工具结果',rsystem:'系统',
+ searchLead:'"{q}" 的检索结果',noHits:'没有找到。',
+ expired401:'登录已失效：重新运行 lmem ui 并打开它打印的链接。',noProject:'还没有任何记忆。在 Agent 里用过 lmem 之后再来看看。',err:'出错了：{e}'},
+en:{overview:'Overview',memory:'Injected memory',notes:'Notes',dreams:'Dreams',wiki:'Wiki',sessions:'Transcripts',search:'Search',
+ searchPh:'Search notes, wiki, transcripts',
+ verified:'Verified',unverified:'Unverified',wrong:'Wrong',stale:'Stale',superseded:'Superseded',all:'All',
+ added:'Added',uncertain:'Uncertain',expired:'Expired',removed:'Removed',
+ ovTitle:'Memory overview',ovLead:'Last dream: {last}. {pending} sessions are waiting for the next dream (one runs every {every}).',ovNever:'none yet',
+ stSessions:'archived sessions',stNotes:'notes',stVerified:'verified',stWiki:'wiki pages',stPending:'sessions pending',stRatio:'wiki / transcript size',
+ noteStatus:'Notes by status',recent:'Recent changes',
+ rDream:'Dream #{n}: {s}',rNote:'New note: {c}',rAction:'{a}: {c}',
+ aconfirm:'You confirmed',amark_wrong:'You marked wrong',acorrect:'You corrected',arecheck:'You sent back for re-check',
+ pendingBanner:'{n} notes you rejected will be removed from the wiki and injected memory at the next dream.',dreamNow:'Dream now',dreaming:'Dreaming…',
+ dreamStarted:'Dream started; this page refreshes when it is done.',dreamDone:'Dream finished.',
+ memTitle:'Injected at session start',memLead:'This is what the agent sees at the start of every session. Only dreaming changes it.',memBoot:'No dream yet: this is a stand-in built from the strongest notes.',
+ lines:'lines',chars:'characters',whyHere:'Wondering why a line is here? See {link} for every change.',
+ notesLead:'Every note is a prediction, checked against the transcript when dreaming. Open one to see where it came from and what happened to it, or correct it.',
+ pick:'Pick a note',id:'ID',source:'Source',confidence:'Confidence',volatility:'Volatility',vlow:'low (monthly re-check)',vmedium:'medium (weekly re-check)',vhigh:'high (daily re-check)',
+ inWiki:'Wiki page',uncCount:'Uncertain',uncOf:'{n} of 3; expires at 3',replacedBy:'Replaced by {link}: ',replaces:'Replaces {link}: ',
+ pendingRemoval:'Will be removed from the wiki and injected memory at the next dream.',
+ doConfirm:'Confirm',doWrong:'Mark wrong',doCorrect:'Correct',doRecheck:'Send back for re-check',
+ reason:'Reason (optional, kept in the note\'s history)',newClaim:'Corrected text',submit:'Submit',cancel:'Cancel',
+ hintWrong:'The note is kept for the record and removed from the wiki and injected memory at the next dream. Dreaming will not re-verify it.',
+ hintCorrect:'Creates a verified note with your wording; the old note becomes superseded.',
+ hintRecheck:'The note becomes unverified and is checked against the transcript at the next dream. Also undoes a mistaken rejection.',
+ hintConfirm:'The note becomes verified right away.',
+ okConfirm:'Confirmed.',okWrong:'Marked wrong. Takes effect at the next dream.',okCorrect:'Corrected. Takes effect at the next dream.',okRecheck:'Sent back; the next dream re-checks it.',
+ created:'Written',oagent:'Written by the agent (memory_note)',odream:'Found in a transcript while dreaming',ocorrection:'Written as a correction',ouser:'Written by you',
+ dreamVerdict:'Dream #{n}: {v}',userAct:'{a}',
+ dreamsLead:'Every dream is a git commit. Here is what each one checked and changed, and how the injected memory changed.',
+ noDreams:'No dreams yet. One runs after every {every} ended sessions, or press "Dream now".',
+ cNew:'new',cVerified:'verified',cWrong:'wrong',cStale:'stale',cUncertain:'uncertain',cExpired:'expired',
+ userRemoved:'removed as you asked',wikiChanged:'Wiki: ',wNew:'created',wUpd:'updated',wDel:'deleted',memChanged:'Injected memory changes:',memSame:'Injected memory unchanged',
+ undo:'To undo this dream: in {root}, git revert the commit whose message starts with "dream {file}".',warnings:'Warnings',sessionsRead:'Sessions read',
+ wikiLead:'Dreaming organizes verified notes into linked pages.',noWiki:'No wiki pages yet; the first dream creates them.',
+ backlinks:'Linked from',inMemory:'injected memory',sourceNotes:'Source notes',none:'none',
+ sessLead:'Ground truth. Dreaming checks notes against these words; the highlighted turn is the one you came from.',noSessions:'No archived transcripts yet.',turns:'{n} turns',
+ ruser:'User',rassistant:'Assistant',rtool_call:'Tool call',rtool_result:'Tool result',rsystem:'System',
+ searchLead:'Results for "{q}"',noHits:'Nothing found.',
+ expired401:'Login expired: run lmem ui again and open the link it prints.',noProject:'No memory yet. Come back after using lmem in an agent.',err:'Something went wrong: {e}'}};
+let lang = (navigator.language||'').startsWith('zh') ? 'zh' : 'en';
+try{ const s=localStorage.getItem('lmem-lang'); if(s) lang=s; }catch(e){}
+const t = (k, v={}) => (T[lang][k] ?? k).replace(/\{(\w+)\}/g, (m, x) => v[x] ?? '');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const COL = {verified:'var(--green)',unverified:'var(--mute)',wrong:'var(--red)',stale:'var(--amber)',superseded:'#b5b5b5'};
+const chip = s => `<span class="chip s-${esc(s)}">${esc(t(s))}</span>`;
+const vchip = v => `<span class="chip v-${esc(v)}">${esc(t(v))}</span>`;
+const when = s => { if(!s) return ''; const y=new Date().getFullYear()+''; return esc(s.startsWith(y) ? s.slice(5,16).replace('T',' ') : s.slice(0,10)); };
+const noteLink = id => `<a href="#notes/${encodeURIComponent(id)}" class="mono">${esc(id)}</a>`;
+const evLink = ev => { const m=/^([^#]+)#(\d+)$/.exec(ev||''); return m ? `<a href="#sessions/${encodeURIComponent(m[1])}/${m[2]}" class="mono">${esc(ev)}</a>` : esc(ev||t('none')); };
+
+function inline(s){
+  return esc(s).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*(.+?)\*\*/g,'<b>$1</b>')
+    .replace(/\[\[([^\]|#]+)(?:\|([^\]]+))?\]\]/g,(m,p,l)=>`<a href="#wiki/${encodeURIComponent(p.trim())}">${l||p}</a>`);
+}
+function md(text){
+  const out=[]; let list=0, code=null;
+  const close=()=>{ while(list>0){ out.push('</ul>'); list--; } };
+  for (const raw of String(text||'').split('\n')) {
+    if (code!==null) { if (raw.startsWith('```')) { out.push(`<pre>${esc(code)}</pre>`); code=null; } else code += raw+'\n'; continue; }
+    if (raw.startsWith('```')) { close(); code=''; continue; }
+    const h=/^(#{1,4})\s+(.*)$/.exec(raw), li=/^(\s*)[-*]\s+(.*)$/.exec(raw);
+    if (h) { close(); out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`); }
+    else if (li) { const d=Math.floor(li[1].length/2)+1; while(list<d){out.push('<ul>');list++;} while(list>d){out.push('</ul>');list--;} out.push(`<li>${inline(li[2])}</li>`); }
+    else if (raw.trim()) { close(); out.push(`<p>${inline(raw)}</p>`); }
+    else close();
+  }
+  close(); if (code!==null) out.push(`<pre>${esc(code)}</pre>`);
+  return out.join('');
+}
+
+const S = {projects:[], proj:'', ov:null, filter:'all', notes:null, polling:null};
+const view = document.getElementById('view'), nav = document.getElementById('nav');
+const toast = msg => { const el=document.getElementById('toast'); el.textContent=msg; el.hidden=false; clearTimeout(toast.h); toast.h=setTimeout(()=>el.hidden=true,4500); };
+
+async function api(path, body){
+  const r = await fetch(`/api${path}`, body===undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  if (r.status===401) throw new Error(t('expired401'));
+  const j = await r.json().catch(()=>({error:r.statusText}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+const P = p => api(`/p/${encodeURIComponent(S.proj)}${p}`);
+const POST = (p, b={}) => api(`/p/${encodeURIComponent(S.proj)}${p}`, b);
+
+function route(){
+  const [v, ...rest] = location.hash.slice(1).split('/').map(decodeURIComponent);
+  return {view: V[v] ? v : 'overview', args: rest};
+}
+function drawNav(cur){
+  const items=[['overview'],['memory'],['notes',S.ov?.notes && Object.values(S.ov.notes).reduce((a,b)=>a+b,0)],['dreams'],['wiki',S.ov?.wiki_pages],['sessions',S.ov?.sessions]];
+  nav.innerHTML = items.map(([k,c])=>`<button data-go="${k}" class="${cur===k?'on':''}">${t(k)}${c?`<small>${c}</small>`:''}</button>`).join('');
+}
+async function render(){
+  const {view:v, args} = route();
+  drawNav(v);
+  document.getElementById('q').placeholder = t('searchPh');
+  document.getElementById('lang').textContent = lang==='zh' ? 'EN' : '中文';
+  document.documentElement.lang = lang==='zh' ? 'zh-CN' : 'en';
+  if (!S.proj) { view.innerHTML = `<p class="empty">${t('noProject')}</p>`; return; }
+  try { S.ov = await P('/overview'); drawNav(v); view.innerHTML = await V[v](...args); }
+  catch(e){ view.innerHTML = `<p class="empty">${esc(t('err',{e:e.message}))}</p>`; }
+  if (v==='sessions' && args[1]) document.getElementById('turn-'+args[1])?.scrollIntoView({block:'center'});
+  watchDream();
+}
+function dreamBtn(){ return S.ov?.dreaming ? `<button class="btn" disabled>${t('dreaming')}</button>` : `<button class="btn primary" data-dream>${t('dreamNow')}</button>`; }
+function pendingBanner(){ const n=S.ov?.user_invalidated||0; return n ? `<div class="banner"><span>${esc(t('pendingBanner',{n}))}</span>${dreamBtn()}</div>` : ''; }
+function watchDream(){
+  if (S.ov?.dreaming && !S.polling) S.polling = setInterval(async()=>{ try{ const o=await P('/overview'); if(!o.dreaming){ clearInterval(S.polling); S.polling=null; toast(t('dreamDone')); render(); } }catch(e){} }, 4000);
+}
+
+const V = {
+async overview(){
+  const o = S.ov, ns=o.notes||{}, tot=Object.values(ns).reduce((a,b)=>a+b,0);
+  const order=['verified','unverified','stale','wrong','superseded'];
+  const recent = (o.recent||[]).map(e=>{
+    const href = e.kind==='dream' ? '#dreams' : `#notes/${encodeURIComponent(e.ref)}`;
+    const c=e.counts||{}; const s=[['new_notes','cNew'],['verified','cVerified'],['wrong','cWrong'],['stale','cStale'],['expired','cExpired']].filter(([k])=>c[k]).map(([k,l])=>`${c[k]} ${t(l)}`).join(', ')||'—';
+    const txt = e.kind==='dream' ? t('rDream',{n:e.ref,s}) : e.kind==='note' ? t('rNote',{c:e.claim}) : t('rAction',{a:t('a'+e.action),c:e.claim});
+    return `<a class="row" href="${href}" style="color:inherit;text-decoration:none"><span class="when">${when(e.when)}</span><span class="claim">${esc(txt)}</span><span></span></a>`;
+  }).join('');
+  return `<h1>${t('ovTitle')}</h1><p class="lead">${esc(t('ovLead',{last:o.last_dream?when(o.last_dream):t('ovNever'),pending:o.pending_sessions,every:o.dream_every}))}</p>
+  ${pendingBanner()}
+  <div class="stats">${[[o.sessions,'stSessions'],[tot,'stNotes'],[ns.verified||0,'stVerified'],[o.wiki_pages,'stWiki'],[o.pending_sessions,'stPending'],[o.metrics?.wiki_to_source_ratio ?? '—','stRatio']].map(([n,l])=>`<div class="stat"><div class="num">${esc(n)}</div><div>${t(l)}</div></div>`).join('')}</div>
+  <h2>${t('noteStatus')}</h2>
+  <div class="bar">${order.map(s=>ns[s]?`<span style="width:${ns[s]/tot*100}%;background:${COL[s]}"></span>`:'').join('')}</div>
+  <div class="legend">${order.map(s=>`<span><i style="background:${COL[s]}"></i>${t(s)} ${ns[s]||0}</span>`).join('')}</div>
+  <div style="margin-top:16px">${dreamBtn()}</div>
+  <h2>${t('recent')}</h2><div class="rows">${recent || `<p class="empty">${t('none')}</p>`}</div>`;
+},
+async memory(){
+  const m = await P('/memory');
+  return `<h1>${t('memTitle')}</h1><p class="lead">${t('memLead')}</p>${pendingBanner()}
+  ${m.source==='bootstrap'?`<div class="banner info">${t('memBoot')}</div>`:''}
+  <div class="meter"><div><b class="num">${m.lines}</b> / ${m.max_lines} ${t('lines')}<div class="track"><div class="fill" style="width:${Math.min(100,m.lines/m.max_lines*100)}%"></div></div></div>
+  <div><b class="num">${m.chars}</b> / ${m.max_chars} ${t('chars')}<div class="track"><div class="fill" style="width:${Math.min(100,m.chars/m.max_chars*100)}%"></div></div></div></div>
+  <div class="md">${md(m.text) || `<p class="empty">${t('none')}</p>`}</div>
+  <p class="back">${t('whyHere',{link:`<a href="#dreams">${t('dreams')}</a>`})}</p>`;
+},
+async notes(id){
+  S.notes = (await P('/notes')).notes;
+  const list = S.notes.filter(n => S.filter==='all' || n.status===S.filter);
+  const sel = id || list[0]?.id;
+  const cnt = s => S.notes.filter(n=>n.status===s).length;
+  const d = sel ? await P(`/notes/${encodeURIComponent(sel)}`).catch(()=>null) : null;
+  return `<h1>${t('notes')}</h1><p class="lead">${t('notesLead')}</p>${pendingBanner()}
+  <div class="grid2"><div>
+    <div class="filters">${['all','verified','unverified','stale','wrong','superseded'].map(f=>`<button data-filter="${f}" class="${S.filter===f?'on':''}">${t(f)} ${f==='all'?S.notes.length:cnt(f)}</button>`).join('')}</div>
+    <div class="rows">${list.map(n=>`<a class="row ${n.id===sel?'on':''}" href="#notes/${encodeURIComponent(n.id)}" style="color:inherit;text-decoration:none">${chip(n.status)}<span class="claim ${['stale','wrong','superseded'].includes(n.status)?'struck':''}">${esc(n.claim)}</span><span class="when">${when(n.created)}</span></a>`).join('') || `<p class="empty">${t('none')}</p>`}</div>
+  </div><aside class="panel" id="detail">${d ? noteDetail(d) : t('pick')}</aside></div>`;
+},
+async dreams(){
+  const ds = (await P('/dreams')).dreams;
+  if (!ds.length) return `<h1>${t('dreams')}</h1><p class="lead">${t('dreamsLead')}</p>${pendingBanner()}<p class="empty">${esc(t('noDreams',{every:S.ov.dream_every}))}</p>${dreamBtn()}`;
+  return `<h1>${t('dreams')}</h1><p class="lead">${t('dreamsLead')}</p>${pendingBanner() || `<div style="margin-bottom:8px">${dreamBtn()}</div>`}
+  ${ds.map(d=>{
+    const c=d.counts;
+    const changes = d.changes.map(x=>`<div class="change">${vchip(x.verdict)}<div><span class="${['wrong','stale','expired'].includes(x.verdict)?'struck':''}">${esc(x.claim)}</span> ${noteLink(x.id)}${x.replaced_by?`<br>→ ${esc(x.replaced_claim)} ${noteLink(x.replaced_by)}`:''}${x.reason && x.verdict!=='added'?`<br><span class="when" style="white-space:normal">${esc(x.reason)}</span>`:''}</div></div>`).join('')
+      + d.user_invalidated.map(x=>`<div class="change">${vchip('removed')}<div><span class="struck">${esc(x.claim)}</span> ${noteLink(x.id)}<br><span class="when">${t('userRemoved')}</span></div></div>`).join('')
+      + (d.corrected||[]).map(x=>`<div class="change">${vchip('wrong')}<div><span class="struck">${esc(x.old)}</span><br>→ ${esc(x.new)}</div></div>`).join('');
+    const pages = [...d.pages_created.map(p=>`${t('wNew')} <a href="#wiki/${encodeURIComponent(p)}">${esc(p)}</a>`),...d.pages_updated.map(p=>`${t('wUpd')} <a href="#wiki/${encodeURIComponent(p)}">${esc(p)}</a>`),...d.pages_deleted.map(p=>`${t('wDel')} ${esc(p)}`)];
+    const diffChanged = d.memory_diff.some(([k])=>k!==' ');
+    return `<div class="dream"><div><div class="num no">#${d.no}</div><div class="when">${when(d.finished||d.started)}</div></div><div>
+      <div class="counts">${[['new_notes','cNew'],['verified','cVerified'],['wrong','cWrong'],['stale','cStale'],['uncertain','cUncertain'],['expired','cExpired']].map(([k,l])=>`<span>${t(l)} <b>${c[k]||0}</b></span>`).join('')}
+      ${d.sessions.length?`<span>${t('sessionsRead')}: ${d.sessions.map(s=>`<a href="#sessions/${encodeURIComponent(s)}" class="mono">${esc(s)}</a>`).join(' ')}</span>`:''}</div>
+      ${changes}
+      ${pages.length?`<p style="font-size:14px;margin:10px 0 0">${t('wikiChanged')}${pages.join('，')}</p>`:''}
+      ${d.memory_diff.length ? (diffChanged ? `<p style="font-size:14px;margin:10px 0 0">${t('memChanged')}</p><div class="diff">${d.memory_diff.filter(([k])=>k!==' ').map(([k,l])=>`<div class="${k==='+'?'a':'d'}">${k} ${esc(l)}</div>`).join('')}</div>` : `<p class="when" style="margin:10px 0 0">${t('memSame')}</p>`) : ''}
+      ${d.warnings.length?`<div class="banner" style="margin-top:10px"><b>${t('warnings')}</b> ${d.warnings.map(esc).join('<br>')}</div>`:''}
+      <p class="when" style="white-space:normal;margin:10px 0 0">${esc(t('undo',{root:S.ov.root,file:d.file}))}</p>
+    </div></div>`;}).join('')}`;
+},
+async wiki(slug){
+  const pages = (await P('/wiki')).pages;
+  if (!pages.length) return `<h1>Wiki</h1><p class="lead">${t('wikiLead')}</p><p class="empty">${t('noWiki')}</p>`;
+  slug = slug && pages.some(p=>p.slug===slug) ? slug : pages[0].slug;
+  const p = await P(`/wiki/${encodeURIComponent(slug)}`);
+  const back = [...p.backlinks.map(k=>`<a href="#wiki/${encodeURIComponent(k)}">${esc(k)}</a>`), ...(p.in_memory?[`<a href="#memory">${t('inMemory')}</a>`]:[])];
+  return `<h1>Wiki</h1><p class="lead">${t('wikiLead')}</p>
+  <div class="wikigrid"><div class="pages">${pages.map(x=>`<button data-page="${esc(x.slug)}" class="${x.slug===slug?'on':''}">${esc(x.title)}<br><span class="mono" style="color:var(--mute)">${esc(x.slug)}</span></button>`).join('')}</div>
+  <div><div class="md">${md(p.content)}</div>
+  <div class="back">${t('backlinks')}: ${back.join('，')||t('none')}<br>${t('sourceNotes')}: ${p.sources.map(n=>noteLink(n.id)).join('，')||t('none')}</div></div></div>`;
+},
+async sessions(sid, turn){
+  const list = (await P('/sessions')).sessions;
+  if (!list.length) return `<h1>${t('sessions')}</h1><p class="empty">${t('noSessions')}</p>`;
+  sid = sid && list.some(s=>s.id===sid) ? sid : list[0].id;
+  const s = await P(`/sessions/${encodeURIComponent(sid)}`);
+  const hl = turn!==undefined ? +turn : null;
+  return `<h1>${t('sessions')}</h1><p class="lead">${t('sessLead')}</p>
+  <div class="sessions">${list.map(x=>`<button data-sess="${esc(x.id)}" class="${x.id===sid?'on':''}"><span class="mono">${esc(x.id.slice(0,18))}</span> ${esc(x.title.slice(0,40))}<br><span class="when">${when(x.when)} · ${t('turns',{n:x.turns})}</span></button>`).join('')}</div>
+  <div class="rows">${s.events.map(e=>`<div class="ev ${e.turn===hl?'hl':''}" id="turn-${e.turn}"><span class="mono when">#${e.turn}</span><span class="role">${esc(t('r'+e.role))}${e.tool_name?`<br><span class="mono">${esc(e.tool_name)}</span>`:''}</span><div class="body ${e.is_error?'err':''}">${e.role.startsWith('tool')?`<span class="mono">${esc(e.content)}</span>`:esc(e.content)}${(s.cites[e.turn]||[]).length?`<div class="cites">${s.cites[e.turn].map(n=>`<a href="#notes/${encodeURIComponent(n.id)}">${chip(n.status)} ${esc(n.claim.slice(0,40))}</a>`).join('')}</div>`:''}</div></div>`).join('')}</div>`;
+},
+async search(q){
+  const r = (await P(`/search?q=${encodeURIComponent(q||'')}`)).results;
+  const link = h => h.layer==='wiki' ? `#wiki/${encodeURIComponent(h.ref)}` : h.layer.startsWith('note') ? `#notes/${encodeURIComponent(h.ref)}` : (()=>{const m=/^([^#]+)#(\d+)$/.exec(h.ref);return m?`#sessions/${encodeURIComponent(m[1])}/${m[2]}`:'#sessions';})();
+  return `<h1>${t('search')}</h1><p class="lead">${esc(t('searchLead',{q}))}</p>
+  <div class="rows">${r.map(h=>`<a class="row" href="${link(h)}" style="color:inherit;text-decoration:none"><span class="chip">${esc(h.layer)}</span><span class="claim">${esc(h.snippet)}</span><span class="mono when">${esc(h.ref)}</span></a>`).join('') || `<p class="empty">${t('noHits')}</p>`}</div>`;
+}};
+
+function noteDetail(d){
+  const acts = {unverified:['confirm','wrong','correct'], verified:['wrong','correct'], wrong:['recheck'], stale:['recheck'], superseded:['recheck']}[d.status]||[];
+  const label = {confirm:'doConfirm',wrong:'doWrong',correct:'doCorrect',recheck:'doRecheck'};
+  const trail = d.trail.map(e=>{
+    let txt, dot='var(--ink)';
+    if (e.kind==='created') txt = t('o'+e.origin) + (e.evidence?` · ${evLink(e.evidence)}`:'');
+    else if (e.kind==='dream') { txt = esc(t('dreamVerdict',{n:e.dream,v:t(e.verdict)})) + (e.text?`<br>${esc(e.text)}`:'') + (e.replaced_by?` → ${noteLink(e.replaced_by)}`:''); dot = {verified:'var(--green)',wrong:'var(--red)',stale:'var(--amber)',expired:'var(--amber)',removed:'var(--red)'}[e.verdict]||'var(--mute)'; }
+    else { txt = esc(t('a'+e.action)) + (e.text?`：${esc(e.text)}`:'') + (e.replaced_by?` → ${noteLink(e.replaced_by)}`:''); dot='var(--blue)'; }
+    return `<li style="--dot:${dot}"><div class="t">${when(e.when)}</div>${e.kind==='created'?txt:txt}</li>`;
+  }).join('');
+  return `${chip(d.status)}<h3 class="${['stale','wrong','superseded'].includes(d.status)?'struck':''}">${esc(d.claim)}</h3>
+    ${d.verify_note && d.status!=='verified' && !/^(marked wrong by user|corrected by user|sent back for re-check by user|confirmed by user|written by user)/.test(d.verify_note) ? `<div class="quote">${esc(d.verify_note)}</div>` : ''}
+    ${d.superseded_by ? `<p>${t('replacedBy',{link:noteLink(d.superseded_by.id)})}${esc(d.superseded_by.claim)}</p>` : ''}
+    ${d.supersedes ? `<p>${t('replaces',{link:noteLink(d.supersedes.id)})}<span class="struck">${esc(d.supersedes.claim)}</span></p>` : ''}
+    ${d.pending_removal ? `<div class="banner">${t('pendingRemoval')} ${dreamBtn()}</div>` : ''}
+    <div class="acts">${acts.map(a=>`<button class="btn ${a==='wrong'?'danger':''}" data-act="${a}" data-id="${esc(d.id)}">${t(label[a])}</button>`).join('')}</div>
+    <div id="actform"></div>
+    <dl class="kv"><dt>${t('id')}</dt><dd class="mono">${esc(d.id)}</dd><dt>${t('source')}</dt><dd>${evLink(d.evidence)}</dd>
+      <dt>${t('confidence')}</dt><dd>${esc(d.confidence)}</dd><dt>${t('volatility')}</dt><dd>${t('v'+d.volatility)}</dd>
+      ${d.wiki_page?`<dt>${t('inWiki')}</dt><dd><a href="#wiki/${encodeURIComponent(d.wiki_page)}">${esc(d.wiki_page)}</a></dd>`:''}
+      ${d.uncertain_count?`<dt>${t('uncCount')}</dt><dd>${t('uncOf',{n:d.uncertain_count})}</dd>`:''}</dl>
+    <ol class="trail">${trail}</ol>`;
+}
+
+function openForm(act, id){
+  const n = S.notes.find(x=>x.id===id);
+  const hint = {confirm:'hintConfirm',wrong:'hintWrong',correct:'hintCorrect',recheck:'hintRecheck'}[act];
+  document.getElementById('actform').innerHTML = `<form class="form" id="f-act" data-form-act="${act}" data-form-id="${esc(id)}">
+    <span class="when" style="white-space:normal">${t(hint)}</span>
+    ${act==='correct'?`<label for="f-claim">${t('newClaim')}</label><textarea id="f-claim" required>${esc(n?.claim||'')}</textarea>`:''}
+    <label for="f-reason">${t('reason')}</label><textarea id="f-reason"></textarea>
+    <div class="acts" style="margin:0"><button class="btn ${act==='wrong'?'danger':'primary'}" type="submit">${t('submit')}</button><button class="btn" type="button" data-cancel>${t('cancel')}</button></div></form>`;
+  document.getElementById(act==='correct'?'f-claim':'f-reason').focus();
+}
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-go],[data-filter],[data-page],[data-sess],[data-act],[data-cancel],[data-dream]');
+  if (!b) return;
+  const d = b.dataset;
+  if (d.go) location.hash = d.go;
+  else if (d.filter) { S.filter = d.filter; render(); }
+  else if (d.page) location.hash = 'wiki/'+encodeURIComponent(d.page);
+  else if (d.sess) location.hash = 'sessions/'+encodeURIComponent(d.sess);
+  else if (d.act) openForm(d.act, d.id);
+  else if (d.cancel!==undefined) document.getElementById('actform').innerHTML = '';
+  else if (d.dream!==undefined) { b.disabled = true; try { await POST('/dream'); toast(t('dreamStarted')); } catch(err){ toast(err.message); } render(); }
+});
+document.addEventListener('submit', async e => {
+  if (e.target.id !== 'f-act') return;
+  e.preventDefault();
+  const f = e.target, act = f.dataset.formAct, id = f.dataset.formId;
+  const body = {reason: document.getElementById('f-reason').value.trim()};
+  if (act==='correct') body.claim = document.getElementById('f-claim').value.trim();
+  f.querySelector('[type=submit]').disabled = true;
+  try {
+    const r = await POST(`/notes/${encodeURIComponent(id)}/${act}`, body);
+    toast(t({confirm:'okConfirm',wrong:'okWrong',correct:'okCorrect',recheck:'okRecheck'}[act]));
+    const target = act==='correct' ? r.id : id;
+    if (location.hash === '#notes/'+encodeURIComponent(target)) render(); else location.hash = 'notes/'+encodeURIComponent(target);
+  } catch(err) { toast(err.message); f.querySelector('[type=submit]').disabled = false; }
+});
+document.getElementById('q').addEventListener('keydown', e => { if (e.key==='Enter' && e.target.value.trim()) location.hash = 'search/'+encodeURIComponent(e.target.value.trim()); });
+document.getElementById('lang').addEventListener('click', () => { lang = lang==='zh'?'en':'zh'; try{localStorage.setItem('lmem-lang',lang)}catch(e){} render(); });
+document.getElementById('proj').addEventListener('change', e => { S.proj = e.target.value; S.filter='all'; try{localStorage.setItem('lmem-proj',S.proj)}catch(e){} location.hash = 'overview'; render(); });
+addEventListener('hashchange', render);
+
+(async () => {
+  try {
+    const r = await api('/projects');
+    S.projects = r.projects;
+    let saved = null; try { saved = localStorage.getItem('lmem-proj'); } catch(e) {}
+    const ids = S.projects.map(p=>p.id);
+    S.proj = ids.includes(r.default) ? r.default : ids.includes(saved) ? saved : (ids[0] || '');
+    const sel = document.getElementById('proj');
+    sel.innerHTML = S.projects.map(p=>`<option value="${esc(p.id)}" ${p.id===S.proj?'selected':''}>${esc(p.id)}</option>`).join('');
+    sel.hidden = S.projects.length < 2;
+  } catch(e) { view.innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
+  render();
+})();
+}
+</script>
+</body>
+</html>

@@ -139,6 +139,9 @@ WIKI INDEX:
 
 STRONGEST VERIFIED NOTES:
 {notes}
+
+INVALIDATED CLAIMS (wrong, outdated or rejected by the user: remove every line that states them):
+{invalid}
 """
 
 
@@ -164,6 +167,12 @@ class DreamReport:
     warnings: list[str] = field(default_factory=list)
     sessions_processed: list[str] = field(default_factory=list)
     live_edits_kept: list[str] = field(default_factory=list)  # notes changed by a live session during the dream
+    # Per-note record of this dream, for looking back (lmem ui): one entry per verdict or new note,
+    # {"id", "verdict": added|verified|wrong|stale|uncertain|expired, "reason", "replaced_by"}.
+    changes: list[dict] = field(default_factory=list)
+    user_invalidated: list[str] = field(default_factory=list)  # notes the user marked wrong/corrected, applied here
+    memory_before: str = ""
+    memory_after: str = ""
 
 
 class DreamLocked(RuntimeError):
@@ -192,6 +201,14 @@ class Dreamer:
             try:
                 self.notes_dir, self.wiki_dir, self.mem_file = stage / "notes", stage / "wiki", stage / "MEMORY.md"
                 self.invalidated: list[Note] = []
+                # Notes the user marked wrong or corrected since the last dream: strip them from the wiki and
+                # MEMORY.md now. Their status is the user's call and is not re-judged.
+                staged = {n.id: n for n in self.store.load_notes(self.notes_dir)}
+                for nid in self.store.state().get("user_invalidated", []):
+                    if nid in staged and staged[nid].status in ("wrong", "stale", "superseded"):
+                        self.invalidated.append(staged[nid])
+                        rep.user_invalidated.append(nid)
+                rep.memory_before = self.mem_file.read_text(encoding="utf-8") if self.mem_file.exists() else ""
                 # gap-fill runs first so that its notes go through the independent verify step.
                 for name, step in (("gap-fill", self._gap_fill), ("verify", self._verify),
                                    ("integrate", self._integrate), ("promote", self._promote), ("lint", self._lint)):
@@ -200,6 +217,7 @@ class Dreamer:
                     except Exception as exc:  # isolate steps
                         rep.warnings.append(f"{name} failed: {type(exc).__name__}: {exc}")
                 rep.finished = now_iso()
+                rep.memory_after = self.mem_file.read_text(encoding="utf-8") if self.mem_file.exists() else ""
                 if not dry_run:
                     self._commit(stage, rep)
             finally:
@@ -275,6 +293,8 @@ class Dreamer:
                     continue
                 verdict = str(v.get("verdict", "uncertain"))
                 reason = str(v.get("reason", ""))[:300]
+                change = {"id": n.id, "verdict": verdict, "reason": reason, "replaced_by": ""}
+                rep.changes.append(change)
                 if verdict == "verified":
                     n.status, n.last_verified, n.uncertain_count = "verified", now_iso(), 0
                     n.confidence = min(1.0, max(n.confidence, 0.6) + 0.15)
@@ -289,6 +309,7 @@ class Dreamer:
                               if m.status in ("verified", "unverified") and m.id != n.id]
                     if covered and covered.id != n.id and covered.status in ("verified", "unverified"):
                         n.verify_note += f" -> superseded by {covered.id}"
+                        change["replaced_by"] = covered.id
                         rep.corrected.append({"old": n.claim, "new": covered.claim, "reason": reason})
                     elif fixed and fixed.lower() != "null" and not _near_duplicate(fixed, active):
                         new = Note(id=_new_id(), claim=fixed, evidence=n.evidence, confidence=0.8,
@@ -298,8 +319,12 @@ class Dreamer:
                         self.store.save_note(new, self.notes_dir)
                         by_id[new.id] = new
                         n.verify_note += f" -> superseded by {new.id}"
+                        change["replaced_by"] = new.id
+                        rep.changes.append({"id": new.id, "verdict": "added", "reason": f"correction of {n.id}",
+                                            "replaced_by": ""})
                         rep.corrected.append({"old": n.claim, "new": fixed, "reason": reason})
                 else:
+                    change["verdict"] = "uncertain"
                     n.confidence = round(n.confidence * 0.9, 3)
                     n.verify_note = reason
                     n.uncertain_count += 1
@@ -312,6 +337,7 @@ class Dreamer:
                             self.invalidated.append(n)
                         n.status = "stale"
                         rep.expired += 1
+                        change["verdict"] = "expired"
                 self.store.save_note(n, self.notes_dir)
 
     # ----------------------------------------------------- 1. gap-fill ----
@@ -348,6 +374,7 @@ class Dreamer:
             self.store.save_note(note, self.notes_dir)
             known.append(claim)
             rep.new_notes += 1
+            rep.changes.append({"id": note.id, "verdict": "added", "reason": "found in transcript", "replaced_by": ""})
 
     # ---------------------------------------------------- 3. integrate ----
     def _integrate(self, rep: DreamReport) -> None:
@@ -414,7 +441,8 @@ class Dreamer:
         text = self.llm.complete(SYSTEM_BASE, PROMOTE_PROMPT.format(
             lines=int(max_lines * 0.8), chars=int(max_chars * 0.8), current=current,
             index="\n".join(f"- [[{k}]] {_title(v)}: {_summary(v)}" for k, v in pages.items()) or "(empty)",
-            notes="\n".join(f"- {n.claim}" for n in notes[:40]) or "(none)"))
+            notes="\n".join(f"- {n.claim}" for n in notes[:40]) or "(none)",
+            invalid="\n".join(f"- {n.claim}" for n in self.invalidated) or "(none)"))
         text = re.sub(r"^```(?:markdown|md)?\s*|\s*```$", "", text.strip())
         if not text.strip():
             raise ValueError("promote: empty MEMORY.md")
@@ -495,6 +523,7 @@ class Dreamer:
 
         def upd(s: dict) -> None:
             s["pending_sessions"] = [x for x in s.get("pending_sessions", []) if x not in rep.sessions_processed]
+            s["user_invalidated"] = [x for x in s.get("user_invalidated", []) if x not in rep.user_invalidated]
             s["last_dream"] = rep.finished
             s.setdefault("flags", {})["inject_overflow"] = False
             s["flags"]["compress_needed"] = bool(rep.metrics.get("compress_needed"))

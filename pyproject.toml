@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lmem"
-version = "0.1.0"
+version = "0.2.0"
 description = "Layered agent memory with offline dreaming (transcripts -> notes -> wiki -> injected context)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,3 +16,6 @@ lmem = "lmem.cli:main"
 
 [tool.setuptools]
 packages = ["lmem"]
+
+[tool.setuptools.package-data]
+lmem = ["ui/*.html"]
