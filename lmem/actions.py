@@ -11,6 +11,7 @@ note's trail in the UI shows who changed what, when and why.
 from __future__ import annotations
 
 import json
+import time
 
 from .store import Note, Store, new_note_id, now_iso
 
@@ -30,7 +31,7 @@ def _get(store: Store, note_id: str) -> Note:
 
 
 def _log(store: Store, entry: dict) -> None:
-    entry = {"ts": now_iso(), **entry}
+    entry = {"ts": now_iso(), "t": time.time(), **entry}  # t: exact time, orders actions against dreams
     with store._lock, (store.root / "actions.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 

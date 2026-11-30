@@ -102,13 +102,17 @@ def _brief(n: Note) -> dict:
 
 def _reports(store: Store) -> list[dict]:
     out = []
-    for i, p in enumerate(sorted((store.root / "dreams").glob("*.json")), 1):
+    for p in (store.root / "dreams").glob("*.json"):
         try:
             r = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        r["no"], r["file"] = i, p.stem
+        r["file"] = p.stem
         out.append(r)
+    # In the order they happened (file names alone mis-sort "…-2" suffixes of same-second dreams).
+    out.sort(key=lambda r: (r.get("finished") or r.get("started", ""), r.get("finished_t") or 0, r["file"]))
+    for i, r in enumerate(out, 1):
+        r["no"] = i
     return out
 
 
@@ -226,6 +230,132 @@ def dreams(store: Store) -> list[dict]:
                     "pages_deleted": r.get("pages_deleted", []), "sessions": r.get("sessions_processed", []),
                     "warnings": r.get("warnings", []), "memory_diff": diff})
     return out
+
+
+VERDICT_STATUS = {"verified": "verified", "wrong": "wrong", "stale": "stale", "expired": "stale"}
+ACTION_STATUS = {"confirm": "verified", "mark_wrong": "wrong", "recheck": "unverified"}
+
+
+def _initial_status(n: Note) -> str:
+    """Status a note had when it was written: the user's own words and corrections start verified."""
+    note = n.verify_note or ""
+    return "verified" if n.supersedes or note.startswith("written by user") else "unverified"
+
+
+def timeline(store: Store) -> dict:
+    """Memory history as frames, one per dream (plus "now" for anything since the last one).
+
+    Each frame has two beats: `pre` (notes written and user actions since the previous dream) and
+    `dream` (that dream's verdicts). Only status changes are sent ({note id: status}); the page
+    replays them. Reports written before 0.2 carry no per-note verdicts: those frames are marked
+    `approximate`, and the last frame `reconcile`s every note to its actual current status, so the
+    replay always ends where memory really is."""
+    notes = {n.id: n for n in store.load_notes()}
+    reports = _reports(store)
+    log = actions.read_log(store)
+    dream_added = {c.get("id") for r in reports for c in r.get("changes", []) if c.get("verdict") == "added"}
+    action_new = {a.get("new_id") for a in log if a.get("new_id")}
+
+    events = [(n.created, 0, "write", n.id) for n in notes.values() if n.id not in dream_added | action_new]
+    events += [(a.get("ts", ""), 1, "action", i) for i, a in enumerate(log)]
+    events.sort(key=lambda e: (e[0], e[1], str(e[3])))
+
+    def due(ev: tuple, until: str | None, until_t: float | None) -> bool:
+        """Does this event happen before the dream that ends at until? Use exact times when both
+        sides have one: second-resolution stamps can't order an action against a dream that
+        finished in the same second."""
+        if until is None:
+            return True
+        if until_t:
+            exact = log[ev[3]].get("t") if ev[2] == "action" else notes[ev[3]].created_t
+            if exact:
+                return exact <= until_t
+        return ev[0] <= until
+
+    status: dict[str, str] = {}
+    pages: set[str] = set()
+    frames: list[dict] = []
+
+    def take_pre(frame: dict, until: str | None, until_t: float | None = None) -> None:
+        for ev in [e for e in events if due(e, until, until_t)]:
+            events.remove(ev)
+            _, _, kind, ref = ev
+            if kind == "write":
+                frame["written"].append(ref)
+                frame["pre"][ref] = _initial_status(notes[ref])
+            else:
+                a = log[ref]
+                frame["actions"].append({k: a.get(k, "") for k in ("ts", "action", "id", "new_id", "reason")})
+                if a.get("action") == "correct":
+                    frame["pre"][a.get("id", "")] = "superseded"
+                    if a.get("new_id") in notes:
+                        frame["pre"][a["new_id"]] = "verified"
+                elif a.get("action") in ACTION_STATUS:
+                    frame["pre"][a.get("id", "")] = ACTION_STATUS[a["action"]]
+
+    def new_frame(kind: str, when: str, no: int | None = None) -> dict:
+        return {"kind": kind, "no": no, "when": when, "written": [], "actions": [], "pre": {}, "dream": {},
+                "changes": [], "user_invalidated": [], "pages_created": [], "pages_updated": [],
+                "pages_deleted": [], "memory_lines": None, "memory_chars": None, "approximate": False,
+                "counts_reported": {}, "reconcile": {}}
+
+    def close(frame: dict) -> None:
+        frame["pre"] = {k: v for k, v in frame["pre"].items() if k in notes}
+        frame["dream"] = {k: v for k, v in frame["dream"].items() if k in notes}
+        status.update(frame["pre"])
+        status.update(frame["dream"])
+        frame["wiki_pages"] = len(pages)
+        frames.append(frame)
+
+    for r in reports:
+        end = r.get("finished") or r.get("started", "")
+        f = new_frame("dream", end, r["no"])
+        take_pre(f, end, r.get("finished_t"))
+        if "changes" in r:
+            for c in r["changes"]:
+                nid, v = c.get("id", ""), c.get("verdict", "")
+                if v == "added":
+                    f["dream"][nid] = "verified" if str(c.get("reason", "")).startswith("correction of") else "unverified"
+                elif v in VERDICT_STATUS:
+                    f["dream"][nid] = VERDICT_STATUS[v]
+                if v != "uncertain" or nid in notes:
+                    f["changes"].append({"id": nid, "verdict": v, "reason": c.get("reason", ""),
+                                         "replaced_by": c.get("replaced_by", "")})
+        else:
+            f["approximate"] = True
+            f["counts_reported"] = _counts(r)
+        f["user_invalidated"] = [i for i in r.get("user_invalidated", []) if i in notes]
+        for key in ("pages_created", "pages_updated", "pages_deleted"):
+            f[key] = list(r.get(key, []))
+        pages.update(f["pages_created"])
+        pages.update(f["pages_updated"])
+        pages.difference_update(f["pages_deleted"])
+        if r.get("memory_after"):
+            f["memory_lines"] = len(r["memory_after"].strip().splitlines())
+            f["memory_chars"] = len(r["memory_after"].strip())
+        close(f)
+
+    if events:
+        f = new_frame("now", events[-1][0])
+        take_pre(f, None)
+        close(f)
+
+    # The replay must end where memory actually is.
+    if frames:
+        last = frames[-1]
+        for nid, n in notes.items():
+            if status.get(nid) != n.status:
+                last["reconcile"][nid] = n.status
+                status[nid] = n.status
+    for f in frames:
+        f["changes"] = [c for c in f["changes"] if c["id"] in notes or c.get("replaced_by") in notes]
+
+    order = sorted(notes, key=lambda i: (notes[i].created, i))
+    return {"frames": frames, "order": order,
+            "notes": {i: {"claim": notes[i].claim, "created": notes[i].created, "status": notes[i].status}
+                      for i in order},
+            "approximate": sum(f["approximate"] for f in frames),
+            "reconciled": len(frames[-1]["reconcile"]) if frames else 0}
 
 
 def wiki_index(store: Store) -> list[dict]:
@@ -360,6 +490,8 @@ def make_server(listen: str = "127.0.0.1", port: int = 7378, home: str | None = 
                 obj = note_detail(store, rest[1])
             elif rest == ["dreams"]:
                 obj = {"dreams": dreams(store)}
+            elif rest == ["timeline"]:
+                obj = timeline(store)
             elif rest == ["wiki"]:
                 obj = {"pages": wiki_index(store)}
             elif len(rest) == 2 and rest[0] == "wiki":

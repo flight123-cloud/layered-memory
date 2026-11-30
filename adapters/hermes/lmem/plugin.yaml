@@ -1,5 +1,5 @@
 name: lmem
-version: 0.2.0
+version: 0.3.0
 description: "lmem — layered memory (transcripts -> notes -> wiki -> injected MEMORY.md) with offline dreaming that verifies and corrects notes."
 external_dependencies:
   - name: lmem

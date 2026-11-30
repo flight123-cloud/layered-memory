@@ -75,8 +75,16 @@ lmem ui        # opens http://127.0.0.1:7378 in your browser
 | **Injected memory** | Exactly what the agent sees at session start, and how much of the budget it uses |
 | **Notes** | Where a note came from (jump to the transcript turn), every verdict it got and why, what replaced it |
 | **Dreams** | What each dream verified, corrected, expired and added, which wiki pages changed, and a diff of `MEMORY.md` |
+| **Replay** | How memory changed over time: play it back dream by dream, see what was written before each dream and what the dream did |
 | **Wiki** | Pages with their backlinks and the notes behind them |
 | **Transcripts** | The ground truth, with the notes each turn gave rise to |
+
+**Replay** plays memory back dream by dream. Each square is a note in the order it was written,
+coloured by its status at that moment; each dream has two beats: what was written and what you did
+since the last dream, then what the dream verified, corrected and expired. Play, step, scrub or jump
+to a dream from the bars below; click a square to open the note.
+
+![Replay: dream #2 marks the npm rule stale after the user switched to pnpm](docs/ui-replay.png)
 
 You can also act on a note: **confirm** it, **mark it wrong**, **correct** it with your own words, or
 **send it back for re-check**. Actions change notes only. Rejected notes are removed from the wiki

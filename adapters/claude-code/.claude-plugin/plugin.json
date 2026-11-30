@@ -1,6 +1,6 @@
 {
   "name": "lmem",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Layered memory with offline dreaming: transcripts -> notes -> wiki -> injected MEMORY.md. Notes are verified against transcripts and errors are corrected between sessions.",
   "author": { "name": "lmem" },
   "license": "MIT",

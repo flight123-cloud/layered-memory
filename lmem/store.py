@@ -88,6 +88,7 @@ class Note:
     wiki_page: str = ""           # set once integrated into the wiki
     supersedes: str = ""
     uncertain_count: int = 0      # consecutive "uncertain" verdicts; the note expires after a few
+    created_t: float = field(default_factory=time.time)  # exact creation time (orders it against dreams)
 
     def to_markdown(self) -> str:
         meta = asdict(self)

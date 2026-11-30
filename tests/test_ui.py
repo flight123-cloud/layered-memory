@@ -263,3 +263,68 @@ def test_servers_do_not_reverse_resolve_on_startup(tmp_path, monkeypatch):
     srv.server_close()
     monkeypatch.setenv("LMEM_HTTP_TOKEN", "x")
     http_api.make_server("127.0.0.1", 0, home=str(tmp_path)).server_close()
+
+
+# -------------------------------------------------------------- timeline ----
+
+def _replay(tl):
+    st = {}
+    for f in tl["frames"]:
+        st.update(f["pre"]); st.update(f["dream"]); st.update(f["reconcile"])
+    return st
+
+
+def test_timeline_frames_follow_dreams_and_actions(store):
+    from lmem.ui import timeline
+    bad = mt_moon_sessions(store)
+    Dreamer(store, fake_llm()).run()
+    good = next(n for n in store.load_notes() if n.status == "verified")
+    actions.mark_wrong(store, good.id, "outdated")            # same second as the dream: needs exact times
+    Dreamer(store, fake_llm()).run()                           # applies the removal
+    store.add_note("written after the last dream")
+
+    tl = timeline(store)
+    kinds = [f["kind"] for f in tl["frames"]]
+    assert kinds == ["dream", "dream", "now"]
+    f1, f2, now = tl["frames"]
+    assert bad.id in f1["written"] and f1["pre"][bad.id] == "unverified"
+    assert f1["dream"][bad.id] == "wrong"
+    fix = next(c for c in f1["changes"] if c["id"] == bad.id)["replaced_by"]
+    assert f1["dream"][fix] == "verified"                      # the correction enters as verified
+    assert f2["actions"][0]["action"] == "mark_wrong" and f2["pre"][good.id] == "wrong"
+    assert f2["user_invalidated"] == [good.id]
+    assert len(now["written"]) == 1 and not now["dream"]
+    assert f1["memory_lines"] and f1["wiki_pages"] == 2
+    st = _replay(tl)
+    assert st == {n.id: n.status for n in store.load_notes()}  # the replay ends where memory is
+    assert tl["reconciled"] == 0 and tl["approximate"] == 0
+
+
+def test_timeline_old_reports_are_approximate_and_reconciled(store):
+    from lmem.ui import timeline
+    mt_moon_sessions(store)
+    Dreamer(store, fake_llm()).run()
+    rp = next((store.root / "dreams").glob("*.json"))
+    r = json.loads(rp.read_text())
+    for k in ("changes", "memory_before", "memory_after", "finished_t", "user_invalidated"):
+        r.pop(k)                                               # what a 0.1 report looks like
+    rp.write_text(json.dumps(r))
+    tl = timeline(store)
+    f = tl["frames"][0]
+    assert f["approximate"] and f["counts_reported"]["wrong"] == 1 and f["memory_lines"] is None
+    assert tl["reconciled"] >= 1
+    assert _replay(tl) == {n.id: n.status for n in store.load_notes()}
+
+
+def test_timeline_without_dreams(store):
+    from lmem.ui import timeline
+    assert timeline(store)["frames"] == []
+    n = store.add_note("only a note")
+    tl = timeline(store)
+    assert [f["kind"] for f in tl["frames"]] == ["now"] and tl["frames"][0]["pre"] == {n.id: "unverified"}
+
+
+def test_timeline_endpoint(ui):
+    req, *_ = ui
+    code, tl, _ = req("GET", "/api/p/demo/timeline")
+    assert code == 200 and tl["frames"][0]["kind"] == "dream" and len(tl["order"]) == len(tl["notes"])

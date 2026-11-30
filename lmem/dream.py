@@ -173,6 +173,7 @@ class DreamReport:
     user_invalidated: list[str] = field(default_factory=list)  # notes the user marked wrong/corrected, applied here
     memory_before: str = ""
     memory_after: str = ""
+    finished_t: float = 0.0  # exact time, to order user actions against this dream (timeline)
 
 
 class DreamLocked(RuntimeError):
@@ -216,7 +217,7 @@ class Dreamer:
                         step(rep)
                     except Exception as exc:  # isolate steps
                         rep.warnings.append(f"{name} failed: {type(exc).__name__}: {exc}")
-                rep.finished = now_iso()
+                rep.finished, rep.finished_t = now_iso(), time.time()
                 rep.memory_after = self.mem_file.read_text(encoding="utf-8") if self.mem_file.exists() else ""
                 if not dry_run:
                     self._commit(stage, rep)
@@ -517,7 +518,11 @@ class Dreamer:
                 p.unlink(missing_ok=True)
         if (stage / "MEMORY.md").exists():
             os.replace(stage / "MEMORY.md", root / "MEMORY.md")
-        stamp = time.strftime("%Y%m%d-%H%M%S")
+        stamp = base = time.strftime("%Y%m%d-%H%M%S")
+        k = 1
+        while (root / "dreams" / f"{stamp}.json").exists():  # two dreams in one second must not share a report
+            k += 1
+            stamp = f"{base}-{k}"
         (root / "dreams" / f"{stamp}.json").write_text(json.dumps(asdict(rep), ensure_ascii=False, indent=2),
                                                          encoding="utf-8")
 
