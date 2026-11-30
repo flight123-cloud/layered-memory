@@ -711,16 +711,25 @@ def _summary(text: str) -> str:
     return lines[0][:120] if lines else ""
 
 
+GITIGNORE = ["index.db*", "*.lock", ".staging-*", ".*.bak", "state.json", "*.tmp", "dreams/last-run.log",
+             "sessions/", "current_session"]
+
+
 def _git_commit(root: Path, message: str) -> None:
     if not shutil.which("git"):
         return
+    # The store may be written by different users (e.g. a DeerFlow container and the lmem-ui
+    # container); git would refuse to work in a repo owned by someone else. It is our own store.
+    git = ["git", "-c", f"safe.directory={root}", "-c", "user.name=lmem", "-c", "user.email=lmem@localhost"]
     try:
         if not (root / ".git").exists():
-            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-            (root / ".gitignore").write_text("index.db*\n*.lock\n.staging-*\n.*.bak\nstate.json\n*.tmp\n"
-                                             "dreams/last-run.log\n")
-        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
-        subprocess.run(["git", "-c", "user.name=lmem", "-c", "user.email=lmem@localhost", "commit", "-q",
-                        "-m", message], cwd=root, check=False, capture_output=True)
+            subprocess.run(git + ["init", "-q"], cwd=root, check=True)
+        gi = root / ".gitignore"
+        have = gi.read_text().splitlines() if gi.exists() else []
+        missing = [x for x in GITIGNORE if x not in have]
+        if missing:
+            gi.write_text("\n".join(have + missing) + "\n")
+        subprocess.run(git + ["add", "-A"], cwd=root, check=True, capture_output=True)
+        subprocess.run(git + ["commit", "-q", "-m", message], cwd=root, check=False, capture_output=True)
     except Exception:
         pass

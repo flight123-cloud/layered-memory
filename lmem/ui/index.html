@@ -153,7 +153,8 @@ zh:{overview:'概览',memory:'注入内容',notes:'笔记',dreams:'做梦记录'
  sessLead:'基准真相。做梦时笔记就是拿这里的原文对质；标黄的是你从笔记跳过来的那一轮。',noSessions:'还没有归档的对话。',turns:'{n} 轮',
  ruser:'用户',rassistant:'助手',rtool_call:'工具调用',rtool_result:'工具结果',rsystem:'系统',
  searchLead:'"{q}" 的检索结果',noHits:'没有找到。',
- expired401:'登录已失效：重新运行 lmem ui 并打开它打印的链接。',noProject:'还没有任何记忆。在 Agent 里用过 lmem 之后再来看看。',err:'出错了：{e}'},
+ expired401:'未登录或登录已失效：运行 lmem ui url 获取登录链接后打开。',
+ noLlm:'没有可用于做梦的模型配置，"立即做梦"不可用：{e}',agentL:'agent',userL:'用户',noProject:'还没有任何记忆。在 Agent 里用过 lmem 之后再来看看。',err:'出错了：{e}'},
 en:{overview:'Overview',memory:'Injected memory',notes:'Notes',dreams:'Dreams',wiki:'Wiki',sessions:'Transcripts',search:'Search',
  searchPh:'Search notes, wiki, transcripts',
  verified:'Verified',unverified:'Unverified',wrong:'Wrong',stale:'Stale',superseded:'Superseded',all:'All',
@@ -190,7 +191,8 @@ en:{overview:'Overview',memory:'Injected memory',notes:'Notes',dreams:'Dreams',w
  sessLead:'Ground truth. Dreaming checks notes against these words; the highlighted turn is the one you came from.',noSessions:'No archived transcripts yet.',turns:'{n} turns',
  ruser:'User',rassistant:'Assistant',rtool_call:'Tool call',rtool_result:'Tool result',rsystem:'System',
  searchLead:'Results for "{q}"',noHits:'Nothing found.',
- expired401:'Login expired: run lmem ui again and open the link it prints.',noProject:'No memory yet. Come back after using lmem in an agent.',err:'Something went wrong: {e}'}};
+ expired401:'Not logged in: run lmem ui url and open the link it prints.',
+ noLlm:'No model is configured for dreaming, so "Dream now" is unavailable: {e}',agentL:'agent',userL:'user',noProject:'No memory yet. Come back after using lmem in an agent.',err:'Something went wrong: {e}'}};
 let lang = (navigator.language||'').startsWith('zh') ? 'zh' : 'en';
 try{ const s=localStorage.getItem('lmem-lang'); if(s) lang=s; }catch(e){}
 const t = (k, v={}) => (T[lang][k] ?? k).replace(/\{(\w+)\}/g, (m, x) => v[x] ?? '');
@@ -256,7 +258,12 @@ async function render(){
   if (v==='sessions' && args[1]) document.getElementById('turn-'+args[1])?.scrollIntoView({block:'center'});
   watchDream();
 }
-function dreamBtn(){ return S.ov?.dreaming ? `<button class="btn" disabled>${t('dreaming')}</button>` : `<button class="btn primary" data-dream>${t('dreamNow')}</button>`; }
+function dreamBtn(){
+  if (S.ov?.dreaming) return `<button class="btn" disabled>${t('dreaming')}</button>`;
+  if (S.ov?.llm && !S.ov.llm.ready) return `<button class="btn" disabled title="${esc(t('noLlm',{e:S.ov.llm.error}))}">${t('dreamNow')}</button>`;
+  return `<button class="btn primary" data-dream>${t('dreamNow')}</button>`;
+}
+function llmBanner(){ return S.ov?.llm && !S.ov.llm.ready ? `<div class="banner">${esc(t('noLlm',{e:S.ov.llm.error}))}</div>` : ''; }
 function pendingBanner(){ const n=S.ov?.user_invalidated||0; return n ? `<div class="banner"><span>${esc(t('pendingBanner',{n}))}</span>${dreamBtn()}</div>` : ''; }
 function watchDream(){
   if (S.ov?.dreaming && !S.polling) S.polling = setInterval(async()=>{ try{ const o=await P('/overview'); if(!o.dreaming){ clearInterval(S.polling); S.polling=null; toast(t('dreamDone')); render(); } }catch(e){} }, 4000);
@@ -273,7 +280,7 @@ async overview(){
     return `<a class="row" href="${href}" style="color:inherit;text-decoration:none"><span class="when">${when(e.when)}</span><span class="claim">${esc(txt)}</span><span></span></a>`;
   }).join('');
   return `<h1>${t('ovTitle')}</h1><p class="lead">${esc(t('ovLead',{last:o.last_dream?when(o.last_dream):t('ovNever'),pending:o.pending_sessions,every:o.dream_every}))}</p>
-  ${pendingBanner()}
+  ${pendingBanner()}${llmBanner()}
   <div class="stats">${[[o.sessions,'stSessions'],[tot,'stNotes'],[ns.verified||0,'stVerified'],[o.wiki_pages,'stWiki'],[o.pending_sessions,'stPending'],[o.metrics?.wiki_to_source_ratio ?? '—','stRatio']].map(([n,l])=>`<div class="stat"><div class="num">${esc(n)}</div><div>${t(l)}</div></div>`).join('')}</div>
   <h2>${t('noteStatus')}</h2>
   <div class="bar">${order.map(s=>ns[s]?`<span style="width:${ns[s]/tot*100}%;background:${COL[s]}"></span>`:'').join('')}</div>
@@ -304,8 +311,8 @@ async notes(id){
 },
 async dreams(){
   const ds = (await P('/dreams')).dreams;
-  if (!ds.length) return `<h1>${t('dreams')}</h1><p class="lead">${t('dreamsLead')}</p>${pendingBanner()}<p class="empty">${esc(t('noDreams',{every:S.ov.dream_every}))}</p>${dreamBtn()}`;
-  return `<h1>${t('dreams')}</h1><p class="lead">${t('dreamsLead')}</p>${pendingBanner() || `<div style="margin-bottom:8px">${dreamBtn()}</div>`}
+  if (!ds.length) return `<h1>${t('dreams')}</h1><p class="lead">${t('dreamsLead')}</p>${pendingBanner()}${llmBanner()}<p class="empty">${esc(t('noDreams',{every:S.ov.dream_every}))}</p>${dreamBtn()}`;
+  return `<h1>${t('dreams')}</h1><p class="lead">${t('dreamsLead')}</p>${llmBanner()}${pendingBanner() || `<div style="margin-bottom:8px">${dreamBtn()}</div>`}
   ${ds.map(d=>{
     const c=d.counts;
     const changes = d.changes.map(x=>`<div class="change">${vchip(x.verdict)}<div><span class="${['wrong','stale','expired'].includes(x.verdict)?'struck':''}">${esc(x.claim)}</span> ${noteLink(x.id)}${x.replaced_by?`<br>→ ${esc(x.replaced_claim)} ${noteLink(x.replaced_by)}`:''}${x.reason && x.verdict!=='added'?`<br><span class="when" style="white-space:normal">${esc(x.reason)}</span>`:''}</div></div>`).join('')
@@ -425,7 +432,8 @@ addEventListener('hashchange', render);
     const ids = S.projects.map(p=>p.id);
     S.proj = ids.includes(r.default) ? r.default : ids.includes(saved) ? saved : (ids[0] || '');
     const sel = document.getElementById('proj');
-    sel.innerHTML = S.projects.map(p=>`<option value="${esc(p.id)}" ${p.id===S.proj?'selected':''}>${esc(p.id)}</option>`).join('');
+    const name = p => { const l=p.label||{}; return (l.agent||l.user) ? [l.base, l.agent&&`${t('agentL')}: ${l.agent}`, l.user&&`${t('userL')}: ${l.user}`].filter(Boolean).join(' · ') : p.id; };
+    sel.innerHTML = S.projects.map(p=>`<option value="${esc(p.id)}" ${p.id===S.proj?'selected':''}>${esc(name(p))} (${p.notes})</option>`).join('');
     sel.hidden = S.projects.length < 2;
   } catch(e) { view.innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
   render();

@@ -8,6 +8,9 @@
 - Note actions: confirm, mark wrong, correct, send back for re-check, dream now. Only notes change;
   the next dream applies them to the wiki and `MEMORY.md`.
   笔记操作：确认、标记为错误、更正、退回重新核对、立即做梦。操作只改笔记，下次做梦时应用到 wiki 和 `MEMORY.md`。
+- Runs on a server too: `lmem ui start|stop|status|url`, a login link that survives restarts, and a
+  docker compose sidecar for DeerFlow, viewed from your computer through an SSH tunnel.
+  也能跑在服务器上：`lmem ui start|stop|status|url`、重启后不变的登录链接，以及给 DeerFlow 用的 docker compose 附属容器，本地通过 SSH 隧道查看。
 - Dream reports record every per-note verdict and the injected memory before and after, so the
   history can be replayed later.
   做梦报告记录逐条笔记的判定和注入内容的前后对比，为之后的回放留下数据。

@@ -1,0 +1,59 @@
+# lmem ui next to a DeerFlow docker compose deployment.
+#
+# 1. In DeerFlow's config.yaml, point lmem at a path inside the container:
+#        memory:
+#          backend_config: { storage_path: /data/lmem, ... }
+# 2. In DeerFlow's own docker-compose file, mount the same host directory into the service that
+#    runs the DeerFlow backend (the one that loads config.yaml and imports lmem_deerflow):
+#        volumes:
+#          - ${LMEM_DATA:-./lmem-data}:/data/lmem
+#    Without a mount, memory lives inside the container and is lost when it is recreated.
+# 3. Start the viewer next to it:
+#        docker compose -f docker-compose.yml -f docker-compose.lmem-ui.yml up -d lmem-ui
+#        docker compose -f docker-compose.yml -f docker-compose.lmem-ui.yml exec lmem-ui lmem ui url
+# 4. On your own computer:
+#        ssh -N -L 7378:127.0.0.1:7378 you@server
+#    and open the printed link in your local browser. If you set LMEM_UI_PORT, or forward to a
+#    different local port, change the port in the link to the one your browser connects to.
+#
+# Start / stop it on its own, without touching DeerFlow:
+#        docker compose -f docker-compose.yml -f docker-compose.lmem-ui.yml stop lmem-ui
+#        docker compose -f docker-compose.yml -f docker-compose.lmem-ui.yml start lmem-ui
+
+services:
+  lmem-ui:
+    build:
+      context: .
+      args:
+        # Where to install lmem from: the GitHub archive, or a path inside the build context
+        # (a wheel or a checkout) if the server can't reach GitHub.
+        LMEM_SRC: ${LMEM_SRC:-https://github.com/flight123-cloud/layered-memory/archive/refs/heads/main.zip}
+      dockerfile_inline: |
+        FROM python:3.12-slim
+        RUN apt-get update && apt-get install -y --no-install-recommends git && apt-get clean
+        ARG LMEM_SRC
+        RUN --mount=type=bind,source=.,target=/ctx,rw cd /ctx && pip install --no-cache-dir "$${LMEM_SRC}"
+    # Same user as the DeerFlow backend, so both can write the same files.
+    # Find it with: docker compose exec <deerflow-backend-service> id
+    user: "${LMEM_UID:-1000}:${LMEM_GID:-1000}"
+    environment:
+      LMEM_HOME: /data/lmem
+      HOME: /tmp                      # git and Python want a writable home; the image has none for this user
+    # Model settings for the "Dream now" button: reuse DeerFlow's .env, or set LMEM_LLM_* here.
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ${LMEM_DATA:-./lmem-data}:/data/lmem
+    # Published on the server's loopback only: reachable from the server itself or an SSH tunnel,
+    # never from the network. Inside the container it has to listen on 0.0.0.0 for this to work;
+    # the page still refuses requests that don't use a local host name.
+    ports:
+      - "127.0.0.1:${LMEM_UI_PORT:-7378}:7378"
+    command: ["lmem", "ui", "run", "--listen", "0.0.0.0", "--port", "7378", "--no-open"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:7378/health', headers={'Host': '127.0.0.1'}), timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped

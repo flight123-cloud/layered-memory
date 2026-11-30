@@ -1,11 +1,13 @@
 """`lmem ui`: a local web page for looking back at what memory holds and how it got there.
 
-    lmem ui [--port 7378] [--no-open]
+    lmem ui [run|start|stop|status|url] [--port 7378] [--listen 127.0.0.1] [--no-open]
 
 Security model (transcripts can hold secrets from tool output):
-- binds 127.0.0.1 only; requests whose Host is not local are refused (DNS rebinding);
-- a random token per run is printed as a one-time link; opening it sets an HttpOnly,
-  SameSite=Strict cookie, and every /api request needs that cookie;
+- binds 127.0.0.1 by default. --listen 0.0.0.0 exists for containers whose port is published
+  to the host's 127.0.0.1 only; either way, requests whose Host is not a local name are refused
+  (DNS rebinding), so the page is reachable from the machine itself or through an SSH tunnel;
+- a random token (kept in $LMEM_HOME/ui.token, mode 600, or $LMEM_UI_TOKEN) is part of the login
+  link; opening it sets an HttpOnly, SameSite=Strict cookie, and every /api request needs it;
 - state-changing requests must be POSTs with a JSON body and, when the browser sends an
   Origin, it must be this server's own origin (CSRF).
 Actions change notes only (see actions.py); MEMORY.md is still written by dreaming alone.
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import re
 import secrets
 import threading
@@ -35,6 +38,46 @@ LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:\|[^\]]+)?\]\]")
 
 # ------------------------------------------------------------------ data ----
 
+def ui_token(home: Path, rotate: bool = False) -> str:
+    """The login token: $LMEM_UI_TOKEN, else $LMEM_HOME/ui.token (created, or replaced on rotate)."""
+    if os.environ.get("LMEM_UI_TOKEN"):
+        return os.environ["LMEM_UI_TOKEN"]
+    p = home / "ui.token"
+    if not rotate and p.exists() and p.read_text().strip():
+        return p.read_text().strip()
+    home.mkdir(parents=True, exist_ok=True)
+    tok = secrets.token_urlsafe(24)
+    fd = os.open(p, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(tok + "\n")
+    return tok
+
+
+def login_url(token: str, port: int) -> str:
+    return f"http://127.0.0.1:{port}/?t={token}"
+
+
+def project_label(pid: str) -> dict:
+    """DeerFlow buckets are named <base>[--<agent>][--u-<user>] (see adapters/deerflow)."""
+    parts = pid.split("--")
+    out = {"base": parts[0], "agent": "", "user": ""}
+    for p in parts[1:]:
+        if p.startswith("u-"):
+            out["user"] = p[2:]
+        else:
+            out["agent"] = p
+    return out
+
+
+def llm_status(store: Store) -> dict:
+    from .llm import LLMError, from_config
+    try:
+        llm = from_config(store.config())
+        return {"ready": True, "backend": type(llm).__name__}
+    except LLMError as exc:
+        return {"ready": False, "error": str(exc)}
+
+
 def list_projects(home: Path) -> list[dict]:
     out = []
     if home.exists():
@@ -46,7 +89,7 @@ def list_projects(home: Path) -> list[dict]:
                 except (OSError, json.JSONDecodeError):
                     pass
                 mtime = max((p.stat().st_mtime for p in d.glob("*/*") if p.is_file()), default=d.stat().st_mtime)
-                out.append({"id": d.name, "notes": len(list((d / "notes").glob("*.md"))),
+                out.append({"id": d.name, "label": project_label(d.name), "notes": len(list((d / "notes").glob("*.md"))),
                             "last_dream": st.get("last_dream", ""), "mtime": mtime})
     out.sort(key=lambda p: -p["mtime"])
     return out
@@ -96,7 +139,7 @@ def overview(store: Store) -> dict:
                for n in sorted(notes, key=lambda n: n.created)[-6:]]
     recent.sort(key=lambda e: e["when"], reverse=True)
     cfg = store.config()
-    return {**st, "dreaming": is_dreaming(store), "dream_every": int(cfg.get("dream_every", 6)),
+    return {**st, "dreaming": is_dreaming(store), "dream_every": int(cfg.get("dream_every", 6)), "llm": llm_status(store),
             "auto_dream": bool(cfg.get("auto_dream", True)),
             "user_invalidated": len(store.state().get("user_invalidated", [])),
             "wiki_pages": len([p for p in store.wiki_pages() if p != "index"]), "recent": recent[:10]}
@@ -225,13 +268,11 @@ def session_detail(store: Store, sid: str) -> dict | None:
 
 # ---------------------------------------------------------------- server ----
 
-def make_server(host: str = "127.0.0.1", port: int = 7378, home: str | None = None,
-                default_project: str | None = None) -> tuple[ThreadingHTTPServer, str]:
-    """Returns (server, one-time login URL)."""
-    if host not in LOCAL_HOSTS:
-        raise ValueError("lmem ui only binds to a local address")
+def make_server(listen: str = "127.0.0.1", port: int = 7378, home: str | None = None,
+                default_project: str | None = None, token: str | None = None) -> tuple[ThreadingHTTPServer, str]:
+    """Returns (server, login URL). `listen` other than 127.0.0.1 is meant for containers only."""
     home_path = lmem_home(home)
-    token = secrets.token_urlsafe(24)
+    token = token or ui_token(home_path)
     stores: dict[str, Store] = {}
     lock = threading.Lock()
     page = resources.files("lmem").joinpath("ui/index.html").read_text(encoding="utf-8")
@@ -282,12 +323,15 @@ def make_server(host: str = "127.0.0.1", port: int = 7378, home: str | None = No
                 return self._json(403, {"error": "foreign host"})
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            if u.path == "/health":
+                return self._json(200, {"ok": True})
             if u.path == "/":
                 if q.get("t") and secrets.compare_digest(q["t"], token):
                     return self._send(303, b"", "text/plain", {
-                        "Location": "/", "Set-Cookie": f"lmem_ui={token}; HttpOnly; SameSite=Strict; Path=/"})
+                        "Location": "/",
+                        "Set-Cookie": f"lmem_ui={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"})
                 if not self._authed():
-                    return self._send(401, "Open the link printed by `lmem ui` (it changes on every start).".encode(),
+                    return self._send(401, "Not logged in: open the link from `lmem ui url`.".encode(),
                                       "text/plain; charset=utf-8")
                 return self._send(200, page.encode(), "text/html; charset=utf-8", {
                     "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -357,6 +401,9 @@ def make_server(host: str = "127.0.0.1", port: int = 7378, home: str | None = No
                 from .dream import is_dreaming
                 if is_dreaming(store):
                     return self._json(409, {"error": "a dream is already running"})
+                llm = llm_status(store)
+                if not llm["ready"]:
+                    return self._json(400, {"error": llm["error"]})
                 spawn_dream(store)
                 return self._json(202, {"started": True})
             if len(rest) == 3 and rest[0] == "notes" and rest[2] in actions.ACTIONS:
@@ -371,7 +418,5 @@ def make_server(host: str = "127.0.0.1", port: int = 7378, home: str | None = No
                 return self._json(200, {"ok": True, "id": n.id, "status": n.status})
             return self._json(404, {"error": "not found"})
 
-    srv = ThreadingHTTPServer((host, port), H)
-    shown = "[::1]" if host == "::1" else "127.0.0.1"
-    url = f"http://{shown}:{srv.server_address[1]}/?t={token}"
-    return srv, url
+    srv = ThreadingHTTPServer((listen, port), H)
+    return srv, login_url(token, srv.server_address[1])

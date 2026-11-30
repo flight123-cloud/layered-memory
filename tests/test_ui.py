@@ -1,6 +1,8 @@
 """User actions (actions.py) and the local viewer (ui.py)."""
 
 import http.client
+import os
+import shutil
 import json
 import sys
 import threading
@@ -174,3 +176,75 @@ def test_ui_actions(ui):
     code, r, _ = req("POST", f"/api/p/demo/notes/{good.id}/correct", {"claim": "a better claim"})
     assert code == 200 and s.get_note(r["id"]).supersedes == good.id
     assert req("POST", "/api/p/demo/notes/x/delete", {})[0] == 404
+
+
+def test_project_labels_and_token(tmp_path, monkeypatch):
+    from lmem.ui import project_label, ui_token
+    assert project_label("deerflow--researcher--u-alice") == {"base": "deerflow", "agent": "researcher", "user": "alice"}
+    assert project_label("deerflow--u-bob") == {"base": "deerflow", "agent": "", "user": "bob"}
+    assert project_label("myrepo-1a2b3c4d") == {"base": "myrepo-1a2b3c4d", "agent": "", "user": ""}
+    monkeypatch.delenv("LMEM_UI_TOKEN", raising=False)
+    a = ui_token(tmp_path)
+    assert a == ui_token(tmp_path) and oct((tmp_path / "ui.token").stat().st_mode & 0o777) == "0o600"
+    b = ui_token(tmp_path, rotate=True)
+    assert b != a and ui_token(tmp_path) == b
+    monkeypatch.setenv("LMEM_UI_TOKEN", "from-env")
+    assert ui_token(tmp_path) == "from-env"
+
+
+def test_ui_health_cookie_and_dream_guard(ui, monkeypatch):
+    req, url, *_ = ui
+    assert req("GET", "/health", cookie=False)[:2] == (200, {"ok": True})
+    assert req("GET", "/health", cookie=False, headers={"Host": "evil.example"})[0] == 403
+    code, _, r = req("GET", "/" + url.split("/", 3)[3], cookie=False)
+    assert code == 303 and "Max-Age=2592000" in r.getheader("Set-Cookie")
+    monkeypatch.setenv("LMEM_LLM", "no-such-provider")
+    assert req("GET", "/api/p/demo/overview")[1]["llm"]["ready"] is False
+    code, body, _ = req("POST", "/api/p/demo/dream", {})
+    assert code == 400 and "no-such-provider" in body["error"]
+
+
+def test_ui_start_status_url_stop(tmp_path):
+    import os
+    import socket
+    import subprocess
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0))
+        port = sk.getsockname()[1]
+    root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "LMEM_HOME": str(tmp_path), "PYTHONPATH": str(root)}
+    env.pop("LMEM_UI_TOKEN", None)
+    lmem = lambda *a: subprocess.run([sys.executable, "-m", "lmem", "ui", *a, "--port", str(port)],  # noqa: E731
+                                     capture_output=True, text=True, env=env, timeout=30)
+    assert lmem("status").returncode == 3
+    r = lmem("start")
+    try:
+        assert r.returncode == 0, r.stderr
+        link = r.stdout.strip().splitlines()[-1]
+        assert link.startswith(f"http://127.0.0.1:{port}/?t=")
+        assert lmem("url").stdout.strip() == link              # same link while running
+        st = json.loads(lmem("status").stdout)
+        assert st["port"] == port and st["healthy"]
+        assert "already running" in lmem("start").stdout
+    finally:
+        assert lmem("stop").stdout.strip() == "stopped"
+    assert lmem("status").returncode == 3 and not (tmp_path / "ui.json").exists()
+    assert lmem("url").stdout.strip() == link                  # token survives a restart
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() != 0 or not shutil.which("git"),
+                    reason="needs root (to chown) and git")
+def test_commits_work_in_a_store_owned_by_another_user(tmp_path):
+    """DeerFlow's container and the lmem-ui container may run as different users; git refuses
+    "dubious ownership" repos unless told the store is safe."""
+    import subprocess
+    from lmem.dream import _git_commit
+    s = Store("p", home=tmp_path)
+    n = s.add_note("first")
+    _git_commit(s.root, "first")
+    subprocess.run(["chown", "-R", "1000:1000", str(s.root)], check=True)
+    assert subprocess.run(["git", "status"], cwd=s.root, capture_output=True).returncode != 0
+    actions.mark_wrong(s, n.id, "other user")
+    log = subprocess.run(["git", "-c", f"safe.directory={s.root}", "log", "--format=%s"], cwd=s.root,
+                         capture_output=True, text=True).stdout
+    assert log.splitlines()[0].startswith(f"user: mark {n.id} wrong")

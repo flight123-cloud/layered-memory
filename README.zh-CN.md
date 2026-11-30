@@ -80,8 +80,36 @@ lmem ui        # 在浏览器中打开 http://127.0.0.1:7378
 这些操作只改笔记；被否定的笔记会在下次做梦时从 wiki 和 `MEMORY.md` 中移除（页面上有"立即做梦"按钮），
 做梦也不会再把你否定的笔记判回正确。每次操作都会记录并提交到 git，在笔记的经历里可以看到。
 
-页面只在本机可用：只监听 `127.0.0.1`，通过启动时打印的一次性链接登录，不从网络加载任何资源，
-界面语言跟随浏览器（中文或英文）。
+页面只在本机可用：只监听 `127.0.0.1`，通过私密的登录链接进入（`lmem ui url` 可随时查看，`--new-token` 可更换），
+不从网络加载任何资源，界面语言跟随浏览器（中文或英文）。它和 Agent 是独立的进程，随时可以启停（`lmem ui start` / `lmem ui stop`）。
+
+### 在服务器上：DeerFlow 用 Docker 部署，从本地电脑查看
+
+把回溯界面作为一个独立容器跑在 DeerFlow 旁边，两者共用记忆目录，本地通过 SSH 隧道访问。不对网络开放任何端口。
+
+```
+本地浏览器 ─ SSH 隧道 ─> 服务器 127.0.0.1:7378 ─> lmem-ui 容器 ─┐
+                                                                ├─ 共用记忆目录
+                                  DeerFlow 后端容器（lmem 后端）─┘
+```
+
+1. 在 DeerFlow 的 `config.yaml` 中设置 `backend_config.storage_path: /data/lmem`，并在 DeerFlow 的 compose 文件里，
+   给后端服务挂载一个宿主机目录：`- ${LMEM_DATA:-./lmem-data}:/data/lmem`。（不挂载的话，容器重建后记忆会丢失。）
+2. 把 [`adapters/deerflow/docker-compose.lmem-ui.yml`](adapters/deerflow/docker-compose.lmem-ui.yml) 复制到 DeerFlow 的 compose 文件旁边。
+   把 `LMEM_UID` / `LMEM_GID` 设成后端容器的用户（用 `docker compose exec <后端服务> id` 查看），两个容器才能写同一批文件。
+3. 启动并获取登录链接：
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.lmem-ui.yml up -d lmem-ui
+   docker compose -f docker-compose.yml -f docker-compose.lmem-ui.yml exec lmem-ui lmem ui url
+   ```
+4. 在本地电脑上建立隧道，然后在浏览器中打开这个链接：
+   ```bash
+   ssh -N -L 7378:127.0.0.1:7378 你的用户名@你的服务器
+   ```
+
+DeerFlow 的每个"用户 × agent"记忆，在项目下拉框里显示为 *agent · 用户*。用 `docker compose … stop lmem-ui` / `start lmem-ui`
+就能单独启停回溯界面，不影响 DeerFlow；重启后登录链接不变。要使用"立即做梦"，需要给这个容器和 DeerFlow 相同的模型配置
+（如果有 DeerFlow 的 `.env` 会自动读取）；没有配置时按钮不可用，页面会说明原因。
 
 ## 🏗️ 工作原理
 
@@ -151,7 +179,7 @@ export LMEM_LLM=openai LMEM_LLM_BASE_URL=https://api.deepseek.com \
 | `lmem wiki [页面]` | 阅读 wiki 页面（默认 `index`） |
 | `lmem dream [--dry-run] [--background]` | 立即做一次梦 |
 | `lmem status` | 会话数、各状态笔记数、待做梦会话、指标 |
-| `lmem ui [--port 7378] [--no-open]` | 打开本地回溯界面，查看并纠正笔记 |
+| `lmem ui [run\|start\|stop\|status\|url]` | 回溯界面：前台运行（默认）、后台启动/停止、查看状态、打印登录链接 |
 | `lmem serve-mcp` / `lmem serve-http` | 通过 MCP（stdio）或本地 HTTP API 提供记忆 |
 
 ## 🔌 框架接入
@@ -227,8 +255,9 @@ pnpm dsh web --patch /abs/path/adapters/dsh/cordis.lmem.yml   # 会自动拉起 
 - **本地 API 有鉴权**：`lmem serve-http` 默认要求 bearer token（`$LMEM_HTTP_TOKEN`，或自动生成的 `$LMEM_HOME/http.token`，权限 600），
   拒绝带浏览器 `Origin` 或非本机 `Host` 的请求（防 CSRF 和 DNS 重绑定），只接受 JSON 请求体。用 `--no-token` 可以关闭。
 - **可审计、可回滚**：每次做梦都留下 JSON 报告和一个 git 提交。
-- **回溯界面只在本机**：`lmem ui` 只监听 `127.0.0.1`，必须通过一次性登录链接进入（HttpOnly、SameSite=Strict 的 cookie），
-  校验 `Host` 和 `Origin`，页面带严格的内容安全策略，不加载任何外部资源。对话记录里可能有密钥，它们不会离开你的电脑。
+- **回溯界面只在本机**：`lmem ui` 只监听 `127.0.0.1`（在容器内监听所有地址，但端口只映射到宿主机的本机回环地址），
+  必须通过私密登录链接进入（HttpOnly、SameSite=Strict 的 cookie），只响应本机主机名（校验 `Host` 和 `Origin`，防 DNS 重绑定和 CSRF），
+  页面带严格的内容安全策略，不加载任何外部资源。远程访问走 SSH。对话记录里可能有密钥，它们不会离开这台机器。
 
 ## ⚙️ 配置
 

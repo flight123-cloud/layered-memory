@@ -128,9 +128,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-token", action="store_true",
                    help="do not require a bearer token (any local process or web page can then use the API)")
 
-    p = sub.add_parser("ui", help="open the local memory viewer in a browser")
+    p = sub.add_parser("ui", help="local memory viewer: run (default), start, stop, status, url")
+    p.add_argument("action", nargs="?", default="run", choices=["run", "start", "stop", "status", "url"],
+                   help="run in the foreground (default), start/stop in the background, show status, print the "
+                        "login link")
     p.add_argument("--port", type=int, default=7378)
+    p.add_argument("--listen", default="127.0.0.1",
+                   help="bind address; 0.0.0.0 only inside a container whose port is published to 127.0.0.1")
     p.add_argument("--no-open", action="store_true", help="print the login link instead of opening a browser")
+    p.add_argument("--new-token", action="store_true", help="replace the login token (old links stop working)")
 
     p = sub.add_parser("hook", help="Claude Code hook entry (reads JSON on stdin)")
     p.add_argument("event", choices=["session-start", "stop", "pre-compact", "session-end"])
@@ -151,22 +157,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "ui":
+        from . import ui_ctl
+        if args.action != "run":
+            return {"start": ui_ctl.start, "stop": ui_ctl.stop, "status": ui_ctl.status, "url": ui_ctl.url}[
+                args.action](args)
         from .store import lmem_home
-        from .ui import make_server
         home = lmem_home(args.home)
         guess = args.project or project_id_for(os.environ.get("CLAUDE_PROJECT_DIR"))
         default = guess if (home / guess / "notes").is_dir() else None  # don't create a project just by looking
-        srv, url = make_server("127.0.0.1", args.port, home=args.home, default_project=default)
-        print(f"lmem ui: {url}\n(this link logs you in; it changes every time lmem ui starts. Ctrl-C to stop)",
-              file=sys.stderr)
-        if not args.no_open:
-            import webbrowser
-            webbrowser.open(url)
-        try:
-            srv.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        return 0
+        return ui_ctl.run(args, default)
 
     store = _store(args)
     if args.cmd == "inject":

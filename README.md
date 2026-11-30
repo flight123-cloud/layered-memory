@@ -83,8 +83,44 @@ You can also act on a note: **confirm** it, **mark it wrong**, **correct** it wi
 and `MEMORY.md` by the next dream (there's a **Dream now** button), and dreaming never re-verifies
 a note you rejected. Every action is logged and committed, and shows in the note's history.
 
-The page is local only: it binds `127.0.0.1`, logs in through a one-time link printed at startup,
-loads nothing from the internet, and follows your browser's language (Chinese or English).
+The page is local only: it binds `127.0.0.1`, logs in through a private link (`lmem ui url` prints
+it; `--new-token` replaces it), loads nothing from the internet, and follows your browser's
+language (Chinese or English). It is a separate process from your agent: start and stop it
+whenever you like (`lmem ui start` / `lmem ui stop`).
+
+### On a server: DeerFlow in Docker, viewed from your computer
+
+Run the viewer as its own container next to DeerFlow, sharing the memory directory, and reach it
+through an SSH tunnel. Nothing is exposed to the network.
+
+```
+your browser ─ SSH tunnel ─> server 127.0.0.1:7378 ─> lmem-ui container ─┐
+                                                                          ├─ shared memory directory
+                                       DeerFlow backend container (lmem) ─┘
+```
+
+1. In DeerFlow's `config.yaml`, set `backend_config.storage_path: /data/lmem`, and in DeerFlow's
+   compose file mount a host directory there in the backend service:
+   `- ${LMEM_DATA:-./lmem-data}:/data/lmem`. (Without a mount, memory is lost when the container
+   is recreated.)
+2. Copy [`adapters/deerflow/docker-compose.lmem-ui.yml`](adapters/deerflow/docker-compose.lmem-ui.yml)
+   next to DeerFlow's compose file. Set `LMEM_UID`/`LMEM_GID` to the backend's user
+   (`docker compose exec <backend> id`) so both containers can write the same files.
+3. Start it and get the link:
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.lmem-ui.yml up -d lmem-ui
+   docker compose -f docker-compose.yml -f docker-compose.lmem-ui.yml exec lmem-ui lmem ui url
+   ```
+4. On your computer, open the tunnel, then open the link in your browser:
+   ```bash
+   ssh -N -L 7378:127.0.0.1:7378 you@your-server
+   ```
+
+Each DeerFlow user × agent bucket shows up in the project menu as *agent · user*. Stop and start the
+viewer with `docker compose … stop lmem-ui` / `start lmem-ui` without touching DeerFlow; the link
+stays the same across restarts. For the **Dream now** button, give the container the same model
+settings as DeerFlow (it reads DeerFlow's `.env` if present); without them the button is disabled
+and the page says why.
 
 ## 🏗️ How it works
 
@@ -154,7 +190,7 @@ export LMEM_LLM=openai LMEM_LLM_BASE_URL=https://api.deepseek.com \
 | `lmem wiki [page]` | read a wiki page (`index` by default) |
 | `lmem dream [--dry-run] [--background]` | run a dream now |
 | `lmem status` | sessions, notes by status, pending dreams, metrics |
-| `lmem ui [--port 7378] [--no-open]` | open the local viewer to look back and correct notes |
+| `lmem ui [run\|start\|stop\|status\|url]` | the local viewer: run in the foreground (default), start/stop in the background, print the login link |
 | `lmem serve-mcp` / `lmem serve-http` | expose memory over MCP (stdio) or a local HTTP API |
 
 ## 🔌 Integrations
@@ -240,10 +276,12 @@ and ends the session on `agent/disposed`. The plugin reads the HTTP token automa
   `Origin`s and foreign `Host`s (CSRF, DNS rebinding) and only accepts JSON bodies.
   `--no-token` opts out.
 - **Auditable and reversible.** Every dream leaves a JSON report and a git commit.
-- **A viewer that stays local.** `lmem ui` binds `127.0.0.1` only, needs the one-time login link
-  (HttpOnly, SameSite=Strict cookie), checks `Host` and `Origin`, and serves a page with a strict
-  Content-Security-Policy and no external resources. Transcripts may contain secrets; they never
-  leave your machine.
+- **A viewer that stays local.** `lmem ui` binds `127.0.0.1` (in a container it listens on all
+  interfaces, but the port is published on the host's loopback only), needs the private login link
+  (HttpOnly, SameSite=Strict cookie), answers only to local host names (`Host` and `Origin` checks,
+  against DNS rebinding and CSRF), and serves a page with a strict Content-Security-Policy and no
+  external resources. Remote access goes through SSH. Transcripts may contain secrets; they never
+  leave the machine.
 
 ## ⚙️ Configuration
 
