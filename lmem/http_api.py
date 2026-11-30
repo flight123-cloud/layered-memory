@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .inject import render
-from .store import Store, lmem_home
+from .store import Store, lmem_home, make_http_server
 from .tools import TOOL_NAMES, call_tool
 
 
@@ -175,4 +175,4 @@ def make_server(host: str = "127.0.0.1", port: int = 7377, home: str | None = No
                 return self._send(202, {"started": True})
             self._send(404, {"error": "not found"})
 
-    return ThreadingHTTPServer((host, port), H)
+    return make_http_server((host, port), H)

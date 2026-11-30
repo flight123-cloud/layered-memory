@@ -32,6 +32,21 @@ VOLATILITIES = ("high", "medium", "low")
 STATUSES = ("unverified", "verified", "stale", "wrong", "superseded")
 
 
+def make_http_server(address: tuple, handler):
+    """ThreadingHTTPServer without the reverse-DNS lookup HTTPServer.server_bind does
+    (socket.getfqdn), which can hang for a long time on macOS and on hosts with broken DNS.
+    The name it looks up is never used here."""
+    import socketserver
+    from http.server import ThreadingHTTPServer
+
+    class _Server(ThreadingHTTPServer):
+        def server_bind(self):
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
+
+    return _Server(address, handler)
+
+
 def lmem_home(home: str | os.PathLike | None = None) -> Path:
     return Path(home or os.environ.get("LMEM_HOME") or "~/.lmem").expanduser()
 

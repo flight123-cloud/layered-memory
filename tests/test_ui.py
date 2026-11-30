@@ -249,3 +249,17 @@ def test_commits_work_in_a_store_owned_by_another_user(tmp_path):
     log = subprocess.run(["git", "-c", f"safe.directory={s.root}", "log", "--format=%s"], cwd=s.root,
                          capture_output=True, text=True).stdout
     assert log.splitlines()[0].startswith(f"user: mark {n.id} wrong")
+
+
+def test_servers_do_not_reverse_resolve_on_startup(tmp_path, monkeypatch):
+    """HTTPServer.server_bind calls socket.getfqdn, which hung lmem ui on a macOS runner."""
+    import socket
+    from lmem import http_api, ui
+
+    def boom(*a, **k):
+        raise AssertionError("reverse DNS lookup on startup")
+    monkeypatch.setattr(socket, "getfqdn", boom)
+    srv, _ = ui.make_server("127.0.0.1", 0, home=str(tmp_path))
+    srv.server_close()
+    monkeypatch.setenv("LMEM_HTTP_TOKEN", "x")
+    http_api.make_server("127.0.0.1", 0, home=str(tmp_path)).server_close()

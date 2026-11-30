@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import actions
 from .inject import budget, bootstrap_memory
-from .store import Note, Store, lmem_home
+from .store import Note, Store, lmem_home, make_http_server
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 EVIDENCE_RE = re.compile(r"^(?P<sid>[^#]+)#(?P<turn>\d+)$")
@@ -418,5 +418,5 @@ def make_server(listen: str = "127.0.0.1", port: int = 7378, home: str | None = 
                 return self._json(200, {"ok": True, "id": n.id, "status": n.status})
             return self._json(404, {"error": "not found"})
 
-    srv = ThreadingHTTPServer((listen, port), H)
+    srv = make_http_server((listen, port), H)
     return srv, login_url(token, srv.server_address[1])
