@@ -114,14 +114,21 @@ def start(args) -> int:
         cmd.append("--new-token")
     home.mkdir(parents=True, exist_ok=True)
     with (home / "ui.log").open("a") as log:
-        subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                          start_new_session=True)
-    for _ in range(50):
-        if _healthy(args.port, 0.2) and _read_state(home):
+    deadline = time.monotonic() + 20  # cold Python start-up can be slow (CI runners, small servers)
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            break  # it exited: no point waiting
+        if _healthy(args.port, 0.5) and _read_state(home):
             print(f"started on port {args.port}\n{_url(home, args.port)}")
             return 0
-        time.sleep(0.1)
-    print(f"lmem ui did not come up; see {home / 'ui.log'}", file=sys.stderr)
+        time.sleep(0.2)
+    try:
+        tail = "".join((home / "ui.log").read_text(errors="replace").splitlines(keepends=True)[-15:])
+    except OSError:
+        tail = ""
+    print(f"lmem ui did not come up (see {home / 'ui.log'}):\n{tail}", file=sys.stderr)
     return 1
 
 

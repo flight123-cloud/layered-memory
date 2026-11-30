@@ -219,15 +219,16 @@ def test_ui_start_status_url_stop(tmp_path):
     assert lmem("status").returncode == 3
     r = lmem("start")
     try:
-        assert r.returncode == 0, r.stderr
+        assert r.returncode == 0, r.stdout + r.stderr
         link = r.stdout.strip().splitlines()[-1]
         assert link.startswith(f"http://127.0.0.1:{port}/?t=")
         assert lmem("url").stdout.strip() == link              # same link while running
         st = json.loads(lmem("status").stdout)
         assert st["port"] == port and st["healthy"]
         assert "already running" in lmem("start").stdout
-    finally:
         assert lmem("stop").stdout.strip() == "stopped"
+    finally:
+        lmem("stop")  # clean up without masking an earlier failure
     assert lmem("status").returncode == 3 and not (tmp_path / "ui.json").exists()
     assert lmem("url").stdout.strip() == link                  # token survives a restart
 
